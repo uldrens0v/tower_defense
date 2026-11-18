@@ -1,7 +1,6 @@
 # 🏰 PLAN DE DESARROLLO — Tower Defense RPG con Calabozos y RNG Evolutivo
 
 > **Objetivo:** Desarrollar un tower defense con progresión RPG profunda, calabozos de farmeo, sistema de rareza extrema y estrategias de comandante.
-> **Modelo:** Claude Opus via Claude Code
 > **Stack sugerido:** TypeScript + Phaser 3 (motor de juego 2D) + Vite + LocalStorage para persistencia
 
 ---
@@ -34,7 +33,7 @@ tower-defense-rpg/
 
 ## 🔢 FASE 0 — SCAFFOLDING Y SETUP (Paso 1)
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Crea un proyecto con Vite + TypeScript + Phaser 3. Configura:
 - tsconfig estricto
@@ -65,7 +64,7 @@ Crea un proyecto con Vite + TypeScript + Phaser 3. Configura:
 | Mítico | 0.099% | Rojo | ×7.0 | Definitiva + aura |
 | **Único** | **1 en 1.000.000** | Arcoíris animado | ×15.0 | Rompe reglas del juego |
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Crea el sistema de rareza en src/systems/rng/RaritySystem.ts:
 - Enum RarityTier con los 7 niveles
@@ -99,7 +98,7 @@ interface CharacterData {
 }
 ```
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa CharacterData, CharacterInstance (instancia en juego), y CharacterManager:
 - CharacterInstance extiende CharacterData con nivel actual, XP, equipamiento equipado
@@ -114,7 +113,7 @@ Implementa CharacterData, CharacterInstance (instancia en juego), y CharacterMan
 
 ### 2.1 Mapa y Grid
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa el sistema de mapa en Phaser 3:
 - Grid de tiles configurable (ej: 32×18 tiles de 32px)
@@ -134,7 +133,7 @@ Tipos de defensas:
 - Muralla: No ataca. Es el objetivo final de los enemigos si no hay personajes.
 ```
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Crea TowerEntity y DefenseSystem:
 - Enum TargetType { GROUND, AERIAL, BOTH }
@@ -156,7 +155,7 @@ IA enemigo (por prioridad):
 4. Enemigos AÉREOS ignoran obstáculos terrestres en su pathfinding
 ```
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa EnemyAI en src/systems/combat/EnemyAI.ts:
 - Cada tick (cada 100ms), recalcula el objetivo más cercano entre: personajes activos + defensas activas
@@ -179,7 +178,7 @@ Implementa EnemyAI en src/systems/combat/EnemyAI.ts:
 
 ### 3.2 Generación Procedural de Calabozos
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Crea DungeonGenerator en src/systems/dungeon/:
 - Algoritmo BSP (Binary Space Partitioning) para generar habitaciones conectadas
@@ -200,7 +199,7 @@ Tipos de cofre:
 - Arcoíris (rarísimo): Garantiza Épico+, posibilidad real de Mítico/Único
 ```
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa ChestSystem y LootTable:
 - Cada cofre tiene una LootTable con pesos por rareza
@@ -220,7 +219,7 @@ Mecánica clave:
 - El equipamiento vinculado es más raro cuanto más rara sea la definitiva del personaje
 ```
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa EquipmentSystem:
 - ItemData con: id, name, rarity, linkedCharacterId (opcional), stats bonus, buffDescription
@@ -247,7 +246,7 @@ El Comandante es una unidad especial que no ataca directamente pero activa forma
 | **Círculo (○)** | Rodean un punto | 360° defensa, ideal para proteger torre |
 | **Dispersión** | Máxima separación | Reduce daño AoE recibido |
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa CommanderSystem y FormationManager:
 - FormationType enum con las 5 formaciones
@@ -289,7 +288,7 @@ StatGrowth por rareza (ejemplo para HP):
 - Único:       Nivel 100
 ```
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa ProgressionSystem:
 - XPCurve: array precalculado de XP necesaria por nivel, con curva exponencial suave
@@ -302,7 +301,7 @@ Implementa ProgressionSystem:
 
 ## 🎮 FASE 6 — UI/UX (Paso 7)
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Implementa las siguientes pantallas y HUD:
 
@@ -334,7 +333,7 @@ Pantalla de Colección:
 
 ## 🧪 FASE 7 — CONTENIDO INICIAL (Paso 8)
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Crea el contenido base en src/data/ como archivos JSON:
 
@@ -359,7 +358,7 @@ levels.json: 5 niveles del tower defense
 
 ## 🔧 FASE 8 — POLISH Y OPTIMIZACIÓN (Paso 9)
 
-**Prompt para Claude Code:**
+**Tareas:**
 ```
 Optimizaciones y polish final:
 - Object pooling para proyectiles y partículas (Phaser Groups)
@@ -373,37 +372,36 @@ Optimizaciones y polish final:
 
 ---
 
-## 🚀 ORDEN DE EJECUCIÓN PARA CLAUDE CODE
+## 🚀 ORDEN DE EJECUCIÓN
 
-```bash
-# Ejecutar en este orden exacto, verificando que cada fase compila y funciona antes de continuar:
+Ejecutar en este orden exacto, verificando que cada fase compila y funciona antes de continuar:
 
-1. claude "Ejecuta FASE 0: Setup del proyecto con Vite + TypeScript + Phaser 3"
-2. claude "Ejecuta FASE 1.1: Sistema de rareza RaritySystem con tests estadísticos"
-3. claude "Ejecuta FASE 1.2: CharacterData, CharacterInstance y CharacterManager"
-4. claude "Ejecuta FASE 2.1: Mapa con grid, tiles y pathfinding A*"
-5. claude "Ejecuta FASE 2.2: DefenseSystem con separación terrestre/aéreo"
-6. claude "Ejecuta FASE 2.3: EnemyAI con targeting al más cercano y spatial hashing"
-7. claude "Ejecuta FASE 3.1-3.2: DungeonGenerator con BSP"
-8. claude "Ejecuta FASE 3.3: ChestSystem y LootTable con animaciones"
-9. claude "Ejecuta FASE 3.4: EquipmentSystem y condición de definitiva"
-10. claude "Ejecuta FASE 4: CommanderSystem y 5 formaciones con reposicionamiento"
-11. claude "Ejecuta FASE 5: ProgressionSystem con curva de XP y evolución visual"
-12. claude "Ejecuta FASE 6: UI completa — HUD, menús, calabozo, colección"
-13. claude "Ejecuta FASE 7: Contenido base — JSONs de personajes, enemigos, ítems, niveles"
-14. claude "Ejecuta FASE 8: Optimización con object pooling, partículas y guardado"
-```
+
+1. FASE 0: Setup del proyecto con Vite + TypeScript + Phaser 3
+2. FASE 1.1: Sistema de rareza RaritySystem con tests estadísticos
+3. FASE 1.2: CharacterData, CharacterInstance y CharacterManager
+4. FASE 2.1: Mapa con grid, tiles y pathfinding A*
+5. FASE 2.2: DefenseSystem con separación terrestre/aéreo
+6. FASE 2.3: EnemyAI con targeting al más cercano y spatial hashing
+7. FASE 3.1-3.2: DungeonGenerator con BSP
+8. FASE 3.3: ChestSystem y LootTable con animaciones
+9. FASE 3.4: EquipmentSystem y condición de definitiva
+10. FASE 4: CommanderSystem y 5 formaciones con reposicionamiento
+11. FASE 5: ProgressionSystem con curva de XP y evolución visual
+12. FASE 6: UI completa — HUD, menús, calabozo, colección
+13. FASE 7: Contenido base — JSONs de personajes, enemigos, ítems, niveles
+14. FASE 8: Optimización con object pooling, partículas y guardado
 
 ---
 
-## ⚠️ REGLAS CRÍTICAS PARA CLAUDE CODE (leer antes de cada fase)
+## ⚠️ REGLAS CRÍTICAS (leer antes de cada fase)
 
 1. **Nunca avances si la fase anterior no compila.** Ejecuta `tsc --noEmit` antes de cada nueva fase.
 2. **El roll del Único** debe ser una función separada e independiente que se llama ANTES del roll normal.
 3. **La IA de enemigos NO tiene memoria:** recalcula distancias cada tick desde cero.
 4. **Los aéreos ignoran defensas terrestres y viceversa:** comprobación estricta de TargetType.
 5. **La definitiva SOLO se activa** si `level >= ultimateMinLevel` AND todos los `requiredEquipment` están equipados con buff activo. Sin excepciones.
-6. **El Comandante no ataca.** Si Claude Code lo implementa atacando, es un bug.
+6. **El Comandante no ataca.** Si ataca, es un bug.
 7. **Performance primero en EnemyAI:** spatial hashing obligatorio, no O(n²) aunque el mapa sea pequeño.
 8. **Persistencia completa:** cada progreso se guarda automáticamente al completar una acción importante (ola, cofre, level up).
 
