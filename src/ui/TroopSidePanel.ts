@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
-import { MAP_OFFSET_X, MAP_OFFSET_Y, MAP_HEIGHT, GAME_WIDTH, IS_MOBILE } from '../core/Constants';
+import { MAP_OFFSET_X, MAP_OFFSET_Y, MAP_HEIGHT, GAME_WIDTH, IS_MOBILE, PIXEL_FONT } from '../core/Constants';
 import type { TroopInstance } from '../systems/combat/TroopSystem';
+import { drawFrame, retro } from './RetroUI';
 
 // ── Desktop constants (left panel) ────────────────────────────────────────────
 const PANEL_W  = MAP_OFFSET_X - 4;
@@ -9,7 +10,7 @@ const PANEL_Y  = MAP_OFFSET_Y;
 const PANEL_H  = MAP_HEIGHT;
 
 // ── Mobile constants (floating bottom-sheet) ──────────────────────────────────
-const M_SHEET_H   = 168;                               // sheet height
+const M_SHEET_H   = 226;                               // sheet height
 const M_SHEET_Y   = MAP_OFFSET_Y + MAP_HEIGHT - M_SHEET_H; // bottom of map
 const M_COLS      = 6;
 const M_CELL      = 44;
@@ -48,13 +49,10 @@ export class TroopSidePanel {
 
   // ── Desktop: left side panel ─────────────────────────────────────────────────
   private buildDesktopPanel(): void {
-    this.bg.fillStyle(0x0d0d1a, 0.85);
-    this.bg.fillRect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
-    this.bg.lineStyle(1, 0x333355);
-    this.bg.strokeRect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
+    drawFrame(this.bg, PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
 
     const title = this.scene.add.text(PANEL_X + PANEL_W / 2, PANEL_Y + 8, 'TROPAS', {
-      fontSize: '10px', color: '#8888aa', fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize: '12px', color: retro.muted, fontFamily: retro.ui, fontStyle: 'bold',
     }).setOrigin(0.5, 0);
     this.container.add(title);
   }
@@ -63,19 +61,16 @@ export class TroopSidePanel {
   private buildMobileSheet(): void {
     const sheetW = GAME_WIDTH;
 
-    this.bg.fillStyle(0x0d0d1a, 0.95);
-    this.bg.fillRect(0, M_SHEET_Y, sheetW, M_SHEET_H);
-    this.bg.lineStyle(1, 0x444466);
-    this.bg.strokeRect(0, M_SHEET_Y, sheetW, M_SHEET_H);
+    drawFrame(this.bg, 7, M_SHEET_Y, sheetW - 14, M_SHEET_H, retro.jade);
 
     const title = this.scene.add.text(sheetW / 2, M_SHEET_Y + 6, 'TROPAS ACTIVAS', {
-      fontSize: '10px', color: '#8888aa', fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize: '12px', color: retro.muted, fontFamily: retro.ui, fontStyle: 'bold',
     }).setOrigin(0.5, 0);
     this.container.add(title);
 
     // Close button
     const closeBtn = this.scene.add.text(sheetW - 14, M_SHEET_Y + 6, '✕', {
-      fontSize: '12px', color: '#886666', fontFamily: 'monospace',
+      fontSize: '12px', color: '#886666', fontFamily: PIXEL_FONT,
     }).setOrigin(1, 0).setInteractive();
     closeBtn.on('pointerdown', () => this.hideMobile());
     this.container.add(closeBtn);
@@ -154,7 +149,7 @@ export class TroopSidePanel {
         const emptyY = IS_MOBILE ? M_SHEET_Y + M_SHEET_H / 2 : PANEL_Y + PANEL_H / 2;
         const emptyX = IS_MOBILE ? GAME_WIDTH / 2 : PANEL_X + PANEL_W / 2;
         const emptyText = this.scene.add.text(emptyX, emptyY, 'Sin tropas\ncolocadas', {
-          fontSize: '10px', color: '#555566', fontFamily: 'monospace', align: 'center',
+          fontSize: '12px', color: retro.muted, fontFamily: retro.ui, align: 'center',
         }).setOrigin(0.5);
         this.container.add(emptyText);
         this.container.setData('emptyText', emptyText);
@@ -190,7 +185,7 @@ export class TroopSidePanel {
 
     const name = troop.character.data.name.slice(0, 5);
     const nameText = this.scene.add.text(0, -CELL_SIZE / 2 + 2, name, {
-      fontSize: '7px', color: '#aaaacc', fontFamily: 'monospace',
+      fontSize: '9px', color: '#cad8d2', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     cell.add(nameText);
 
@@ -280,7 +275,7 @@ export class TroopSidePanel {
     this.highlightArrow.add(ring);
 
     const label = this.scene.add.text(0, -22, troop.character.data.name, {
-      fontSize: '9px', color: '#cc88ff', fontFamily: 'monospace',
+      fontSize: '9px', color: '#cc88ff', fontFamily: PIXEL_FONT,
       backgroundColor: '#1a0a2e', padding: { x: 4, y: 2 },
     }).setOrigin(0.5, 1);
     this.highlightArrow.add(label);

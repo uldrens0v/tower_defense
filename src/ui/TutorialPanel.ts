@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { GAME_WIDTH, GAME_HEIGHT, IS_MOBILE } from '../core/Constants';
+import { GAME_WIDTH, GAME_HEIGHT, IS_MOBILE, PIXEL_FONT } from '../core/Constants';
 
 interface TutorialSection {
   title: string;
@@ -269,7 +269,7 @@ export class TutorialPanel {
 
     // Title
     const title = this.scene.add.text(GAME_WIDTH / 2, this.panelY + 14, 'TUTORIAL', {
-      fontSize: '20px', color: '#ffffff', fontFamily: 'monospace',
+      fontSize: '20px', color: '#ffffff', fontFamily: PIXEL_FONT,
       fontStyle: 'bold',
     }).setOrigin(0.5, 0);
     this.container.add(title);
@@ -292,14 +292,14 @@ export class TutorialPanel {
       const iy = this.panelY + this.headerH + invIdx * this.sectionHeaderH;
       const gear = this.scene.add.text(
         this.panelX + this.panelW - 40, iy + this.sectionHeaderH / 2, '\u2699',
-        { fontSize: '16px', color: '#888888', fontFamily: 'monospace' }
+        { fontSize: '16px', color: '#888888', fontFamily: PIXEL_FONT }
       ).setOrigin(0.5);
       this.container.add(gear);
     }
 
     // Close button
     const closeBtn = this.scene.add.text(this.panelX + this.panelW - 14, this.panelY + 8, 'X', {
-      fontSize: '16px', color: '#ff4444', fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize: '16px', color: '#ff4444', fontFamily: PIXEL_FONT, fontStyle: 'bold',
     }).setOrigin(0.5, 0).setInteractive();
     closeBtn.on('pointerover', () => closeBtn.setColor('#ff8888'));
     closeBtn.on('pointerout', () => closeBtn.setColor('#ff4444'));
@@ -321,7 +321,7 @@ export class TutorialPanel {
 
     const startFontSize = IS_MOBILE ? '22px' : '16px';
     const startText = this.scene.add.text(GAME_WIDTH / 2, startBtnY + startBtnH / 2, 'ENTENDIDO', {
-      fontSize: startFontSize, color: '#88ff88', fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize: startFontSize, color: '#88ff88', fontFamily: PIXEL_FONT, fontStyle: 'bold',
     }).setOrigin(0.5);
     this.container.add(startText);
 
@@ -366,13 +366,13 @@ export class TutorialPanel {
     this.container.add(headerBg);
 
     const arrow = this.scene.add.text(this.panelX + 24, y + this.sectionHeaderH / 2, '\u25B6', {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
+      fontSize: '14px', color: '#aaaaaa', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5);
     this.container.add(arrow);
     this.sectionArrows.push(arrow);
 
     const txt = this.scene.add.text(this.panelX + 40, y + this.sectionHeaderH / 2, label, {
-      fontSize: '14px', color: '#cccccc', fontFamily: 'monospace',
+      fontSize: '14px', color: '#cccccc', fontFamily: PIXEL_FONT,
     }).setOrigin(0, 0.5);
     this.container.add(txt);
     this.sectionTitles.push(txt);
@@ -452,7 +452,7 @@ export class TutorialPanel {
       const txt = this.scene.add.text(textX, startY + i * lineH, line, {
         fontSize: isHeader ? '12px' : '11px',
         color: isHeader ? '#ffcc00' : '#bbbbbb',
-        fontFamily: 'monospace',
+        fontFamily: PIXEL_FONT,
         fontStyle: isHeader ? 'bold' : 'normal',
       });
       contentContainer.add(txt);
@@ -483,7 +483,7 @@ export class TutorialPanel {
       const scrollHint = this.scene.add.text(
         this.panelX + this.panelW - 30, this.contentAreaY + this.contentAreaH - 14,
         '\u25BC scroll', {
-          fontSize: '12px', color: '#666666', fontFamily: 'monospace',
+          fontSize: '12px', color: '#666666', fontFamily: PIXEL_FONT,
         }
       ).setOrigin(1, 0.5);
       scrollHint.setMask(this.contentMask);
@@ -505,7 +505,7 @@ export class TutorialPanel {
 
         // Label
         const labelTxt = this.scene.add.text(this.panelX + 24, y, data.label, {
-          fontSize: '10px', color: '#aaaaaa', fontFamily: 'monospace',
+          fontSize: '10px', color: '#aaaaaa', fontFamily: PIXEL_FONT,
         });
         container.add(labelTxt);
 
@@ -537,7 +537,7 @@ export class TutorialPanel {
           // Caption
           const capColor = item.captionColor ?? '#cccccc';
           const cap = this.scene.add.text(ix, iy + 42, item.caption, {
-            fontSize: '8px', color: capColor, fontFamily: 'monospace',
+            fontSize: '8px', color: capColor, fontFamily: PIXEL_FONT,
             align: 'center',
           }).setOrigin(0.5, 0);
           container.add(cap);
@@ -548,7 +548,7 @@ export class TutorialPanel {
             const arrowColor = data.isUpgrade ? '#ffcc00' : '#888888';
             const arrowTxt = this.scene.add.text(arrowX, iy + 16, data.isUpgrade ? '→' : '·', {
               fontSize: data.isUpgrade ? '18px' : '14px',
-              color: arrowColor, fontFamily: 'monospace',
+              color: arrowColor, fontFamily: PIXEL_FONT,
             }).setOrigin(0.5);
             container.add(arrowTxt);
           }
@@ -578,20 +578,20 @@ export class TutorialPanel {
 
           // Icon (large emoji)
           const iconTxt = this.scene.add.text(rx + 22, ry + (roomH - 4) / 2, room.icon, {
-            fontSize: '22px', fontFamily: 'monospace',
+            fontSize: '22px', fontFamily: PIXEL_FONT,
           }).setOrigin(0.5);
           container.add(iconTxt);
 
           // Room name
           const nameTxt = this.scene.add.text(rx + 48, ry + 6, room.name, {
-            fontSize: '12px', color: '#ffffff', fontFamily: 'monospace',
+            fontSize: '12px', color: '#ffffff', fontFamily: PIXEL_FONT,
             fontStyle: 'bold',
           });
           container.add(nameTxt);
 
           // Description
           const descTxt = this.scene.add.text(rx + 48, ry + 20, room.desc, {
-            fontSize: '9px', color: '#bbbbbb', fontFamily: 'monospace',
+            fontSize: '9px', color: '#bbbbbb', fontFamily: PIXEL_FONT,
           });
           container.add(descTxt);
 
@@ -639,7 +639,7 @@ export class TutorialPanel {
 
           // Label
           const lbl = this.scene.add.text(ix, iy + 42, item.label, {
-            fontSize: '8px', color: '#cccccc', fontFamily: 'monospace',
+            fontSize: '8px', color: '#cccccc', fontFamily: PIXEL_FONT,
           }).setOrigin(0.5, 0);
           container.add(lbl);
 
@@ -649,7 +649,7 @@ export class TutorialPanel {
           const targetColor = item.target === 'ground' ? '#88cc44' :
                               item.target === 'air' ? '#44ccff' : '#cc88ff';
           const targetTxt = this.scene.add.text(ix, iy + 52, targetLabel, {
-            fontSize: '7px', color: targetColor, fontFamily: 'monospace',
+            fontSize: '7px', color: targetColor, fontFamily: PIXEL_FONT,
           }).setOrigin(0.5, 0);
           container.add(targetTxt);
         }

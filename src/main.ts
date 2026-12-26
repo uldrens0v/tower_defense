@@ -23,6 +23,10 @@ document.addEventListener('touchend', e => {
 document.addEventListener('contextmenu', e => e.preventDefault());
 
 // ── Create game ──
+await Promise.all([
+  document.fonts.load('400 16px "Pixelify Sans"'),
+  document.fonts.load('700 16px "Pixelify Sans"'),
+]);
 const game = new Phaser.Game(gameConfig);
 
 // ── Handle resize ──
@@ -55,10 +59,35 @@ function tryFullscreen() {
   }
 }
 
-if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
+if (window.parent === window && ('ontouchstart' in window || navigator.maxTouchPoints > 0)) {
   document.addEventListener('touchstart', function onFirstTouch() {
     tryFullscreen();
     setTimeout(refreshScale, 500);
     document.removeEventListener('touchstart', onFirstTouch);
   }, { once: true });
+}
+
+if (window.parent !== window) {
+  let suspended = false;
+  let wasMuted = false;
+  let host = '';
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.type !== 'sovern:game-visibility') return;
+    if (!/^https:\/\/(www\.)?sovernstudio\.dev$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(event.origin)) return;
+    host = event.origin;
+    if (event.data.visible === false && !suspended) {
+      suspended = true;
+      wasMuted = game.sound.mute;
+      game.sound.mute = true;
+      game.pause();
+    } else if (event.data.visible === true && suspended) {
+      suspended = false;
+      game.sound.mute = wasMuted;
+      game.resume();
+      refreshScale();
+    }
+  });
+  window.addEventListener('keydown', event => {
+    if (host && event.key === 'Escape') window.parent.postMessage({ type: 'sovern:exit-fullscreen' }, host);
+  });
 }

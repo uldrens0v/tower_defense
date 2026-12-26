@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { GAME_WIDTH, GAME_HEIGHT } from '../core/Constants';
+import { GAME_WIDTH, GAME_HEIGHT, IS_MOBILE, PIXEL_FONT } from '../core/Constants';
+import { drawBackdrop, drawFrame, retro } from './RetroUI';
+import { paintChestNumbers } from './ChestNumbers';
 
 // ── Random phrases for boss typing challenge ──
 const PHRASES: string[] = [
@@ -17,7 +19,7 @@ const PHRASES: string[] = [
 
 // ── Detect touch device ──
 function isTouchDevice(): boolean {
-  return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  return IS_MOBILE;
 }
 
 // ── Math Expression Generator ──
@@ -66,12 +68,7 @@ function buildExpr(depth: number, difficulty: number): [string, number] {
     default: val = lVal + rVal;
   }
 
-  const useParens = depth > 1 && R() < 0.4;
-  const expr = useParens
-    ? `(${lExpr} ${op} ${rExpr})`
-    : `${lExpr} ${op} ${rExpr}`;
-
-  return [expr, val];
+  return [`(${lExpr} ${op} ${rExpr})`, val];
 }
 
 function generateMathChallenge(difficulty: number): { expression: string; answer: number } {
@@ -80,7 +77,7 @@ function generateMathChallenge(difficulty: number): { expression: string; answer
   for (let attempt = 0; attempt < 100; attempt++) {
     const [expr, val] = buildExpr(depth, difficulty);
     if (Number.isFinite(val) && Number.isInteger(val) && Math.abs(val) <= 5000 && expr.length >= 5) {
-      return { expression: expr, answer: val };
+      return { expression: expr.startsWith('(') ? expr.slice(1, -1) : expr, answer: val };
     }
   }
 
@@ -96,44 +93,27 @@ function addVirtualKey(
   container: Phaser.GameObjects.Container,
   x: number, y: number, w: number, h: number,
   label: string, onPress: () => void,
-  color = 0x333355, textColor = '#ffffff', fontSize = '14px',
+  color = retro.button, textColor = retro.ink, fontSize = '14px', chestDigit = false,
 ): void {
   const bg = scene.add.graphics();
-  bg.fillStyle(color, 0.9);
-  bg.fillRect(x, y, w, h);
-  bg.lineStyle(1, 0x555577);
-  bg.strokeRect(x, y, w, h);
-  container.add(bg);
-
-  const txt = scene.add.text(x + w / 2, y + h / 2, label, {
-    fontSize, color: textColor, fontFamily: 'monospace',
-  }).setOrigin(0.5);
-  container.add(txt);
-
-  const hit = scene.add.rectangle(x + w / 2, y + h / 2, w, h).setInteractive().setAlpha(0.01);
-  hit.on('pointerdown', () => {
+  const paint = (active: boolean) => {
     bg.clear();
-    bg.fillStyle(0x5555aa, 1);
-    bg.fillRect(x, y, w, h);
-    bg.lineStyle(1, 0x8888cc);
-    bg.strokeRect(x, y, w, h);
+    drawFrame(bg, x, y, w, h, active ? retro.jade : retro.line, active ? retro.hover : color);
+  };
+  paint(false);
+  const text = chestDigit ? scene.add.graphics() : scene.add.text(x + w / 2, y + h / 2, label, {
+    fontSize, color: textColor, fontFamily: retro.code,
+  }).setOrigin(0.5);
+  if (text instanceof Phaser.GameObjects.Graphics) paintChestNumbers(text, label, x + w / 2, y + h / 2, w - 8, 2);
+  const hit = scene.add.rectangle(x + w / 2, y + h / 2, w, h)
+    .setInteractive({ useHandCursor: true }).setAlpha(0.01);
+  hit.on('pointerdown', () => {
+    paint(true);
     onPress();
   });
-  hit.on('pointerup', () => {
-    bg.clear();
-    bg.fillStyle(color, 0.9);
-    bg.fillRect(x, y, w, h);
-    bg.lineStyle(1, 0x555577);
-    bg.strokeRect(x, y, w, h);
-  });
-  hit.on('pointerout', () => {
-    bg.clear();
-    bg.fillStyle(color, 0.9);
-    bg.fillRect(x, y, w, h);
-    bg.lineStyle(1, 0x555577);
-    bg.strokeRect(x, y, w, h);
-  });
-  container.add(hit);
+  hit.on('pointerup', () => paint(false));
+  hit.on('pointerout', () => paint(false));
+  container.add([bg, text, hit]);
 }
 
 // ══════════════════════════════════════════
@@ -143,7 +123,7 @@ export class MathChallenge {
   private scene: Phaser.Scene;
   private container: Phaser.GameObjects.Container;
   private inputText = '';
-  private inputDisplay!: Phaser.GameObjects.Text;
+  private inputDisplay: Phaser.GameObjects.Graphics;
   private onComplete: (success: boolean, challenge: MathChallenge) => void;
   private answer: number;
   private keyHandler: ((event: KeyboardEvent) => void) | null = null;
@@ -157,66 +137,57 @@ export class MathChallenge {
     this.answer = answer;
 
     const touch = isTouchDevice();
-    const panelW = 500;
-    const panelH = touch ? 340 : 280;
+    const panelW = Math.min(640, GAME_WIDTH - 40);
+    const panelH = touch ? 380 : 280;
     const px = (GAME_WIDTH - panelW) / 2;
     const py = (GAME_HEIGHT - panelH) / 2;
 
     // Overlay
-    const overlay = scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.8);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(scene, this.container);
 
     // Panel
     const panel = scene.add.graphics();
-    panel.fillStyle(0x1a1a3a, 0.98);
-    panel.fillRect(px, py, panelW, panelH);
-    panel.lineStyle(2, 0xffcc00);
-    panel.strokeRect(px, py, panelW, panelH);
+    drawFrame(panel, px, py, panelW, panelH, 0xffcc00);
     this.container.add(panel);
 
     // Title
-    const title = scene.add.text(GAME_WIDTH / 2, py + 12, '📦 Desafio del Cofre', {
-      fontSize: '16px', color: '#ffcc00', fontFamily: 'monospace',
+    const title = scene.add.text(GAME_WIDTH / 2, py + 12, 'Cofre sellado', {
+      fontSize: '16px', color: '#ffcc00', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(title);
 
     // Instructions
-    const inst = scene.add.text(GAME_WIDTH / 2, py + 34, 'Resuelve la operacion para abrir el cofre:', {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
+    const inst = scene.add.text(GAME_WIDTH / 2, py + 34, 'Resuelve la operación para abrirlo', {
+      fontSize: '14px', color: retro.muted, fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(inst);
 
-    // Expression
-    const exprText = scene.add.text(GAME_WIDTH / 2, py + 54, expression, {
-      fontSize: '24px', color: '#ffffff', fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    this.container.add(exprText);
+    const operation = scene.add.graphics();
+    paintChestNumbers(operation, expression, GAME_WIDTH / 2, py + 72, panelW - 44, 3, true);
+    this.container.add(operation);
 
     // Input box
     const inputBg = scene.add.graphics();
-    inputBg.fillStyle(0x222244, 1);
+    inputBg.fillStyle(retro.button, 1);
     inputBg.fillRect(px + 100, py + 95, panelW - 200, 35);
-    inputBg.lineStyle(2, 0x6666aa);
+    inputBg.lineStyle(2, retro.line);
     inputBg.strokeRect(px + 100, py + 95, panelW - 200, 35);
     this.container.add(inputBg);
 
-    this.inputDisplay = scene.add.text(GAME_WIDTH / 2, py + 112, '|', {
-      fontSize: '18px', color: '#ffffff', fontFamily: 'monospace',
-    }).setOrigin(0.5);
+    this.inputDisplay = scene.add.graphics().setPosition(GAME_WIDTH / 2, py + 112);
     this.container.add(this.inputDisplay);
+    this.updateDisplay();
 
     // Warning
-    const warning = scene.add.text(GAME_WIDTH / 2, py + 136, 'Respuesta incorrecta = -10 HP Muralla', {
-      fontSize: '12px', color: '#ff6644', fontFamily: 'monospace',
+    const warning = scene.add.text(GAME_WIDTH / 2, py + 136, 'Si fallas, la muralla pierde 10 HP', {
+      fontSize: '12px', color: '#ff6644', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(warning);
 
     if (touch) {
       // Virtual numpad
       const numKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '0', '.'];
-      const kw = 38, kh = 30, gap = 4;
+      const kw = 54, kh = 43, gap = 6;
       const gridW = 4 * kw + 3 * gap;
       const kx0 = GAME_WIDTH / 2 - gridW / 2;
       const ky0 = py + 155;
@@ -226,7 +197,7 @@ export class MathChallenge {
         const row = Math.floor(i / 4);
         addVirtualKey(scene, this.container,
           kx0 + col * (kw + gap), ky0 + row * (kh + gap), kw, kh,
-          key, () => this.onVirtualKey(key), 0x333355, '#ffffff', '14px');
+          key, () => this.onVirtualKey(key), retro.button, '#ffffff', '14px', true);
       });
 
       // Backspace and Enter buttons
@@ -238,8 +209,8 @@ export class MathChallenge {
         kx0 + (gridW + gap) / 2, actionY, (gridW - gap) / 2, kh,
         'OK ✓', () => this.onVirtualKey('Enter'), 0x335533, '#88ff88', '14px');
     } else {
-      const hint = scene.add.text(GAME_WIDTH / 2, py + 155, 'Escribe el resultado y pulsa ENTER', {
-        fontSize: '13px', color: '#666666', fontFamily: 'monospace',
+      const hint = scene.add.text(GAME_WIDTH / 2, py + 155, 'Escribe el resultado y pulsa Intro', {
+        fontSize: '13px', color: retro.muted, fontFamily: PIXEL_FONT,
       }).setOrigin(0.5, 0);
       this.container.add(hint);
     }
@@ -253,7 +224,6 @@ export class MathChallenge {
         this.updateDisplay();
       } else if (event.key === 'Escape') {
         this.removeKeyHandler();
-        this.destroy();
         this.onComplete(false, this);
       } else if (/^[0-9\-.]$/.test(event.key) && this.inputText.length < 10) {
         this.inputText += event.key;
@@ -276,7 +246,7 @@ export class MathChallenge {
   }
 
   private updateDisplay(): void {
-    this.inputDisplay.setText(this.inputText.length > 0 ? this.inputText + '|' : '|');
+    paintChestNumbers(this.inputDisplay, this.inputText + '|', 0, 0, 300, 3);
   }
 
   private submit(): void {
@@ -287,16 +257,18 @@ export class MathChallenge {
 
     this.container.removeAll(true);
 
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.8);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
     const flash = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 20,
-      success ? '¡Correcto!' : `Incorrecto (era ${this.answer})`, {
-        fontSize: '16px', color: success ? '#44ff44' : '#ff4444', fontFamily: 'monospace',
+      success ? '¡Correcto!' : 'La respuesta era', {
+        fontSize: '16px', color: success ? '#88ee77' : '#ff7777', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5).setDepth(401);
     this.container.add(flash);
+    if (!success) {
+      const solution = this.scene.add.graphics().setDepth(401);
+      paintChestNumbers(solution, String(this.answer), GAME_WIDTH / 2, GAME_HEIGHT / 2 + 11, 280, 3);
+      this.container.add(solution);
+    }
 
     this.scene.time.delayedCall(800, () => {
       this.onComplete(success, this);
@@ -306,13 +278,10 @@ export class MathChallenge {
   showResult(title: string, lines: string[], autoCloseMs = 2000): void {
     this.container.removeAll(true);
 
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.7);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
     const text = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2, `${title}\n\n${lines.join('\n')}`, {
-      fontSize: '14px', color: '#ffcc00', fontFamily: 'monospace',
+      fontSize: '14px', color: '#ffcc00', fontFamily: PIXEL_FONT,
       backgroundColor: '#000000cc', padding: { x: 25, y: 18 },
       align: 'center',
     }).setOrigin(0.5).setDepth(401);
@@ -361,55 +330,50 @@ export class TypingChallenge {
     this.timeLeft = touch ? 20 : 10;
 
     // Overlay
-    const overlay = scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.85);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(scene, this.container);
 
     // Panel
-    const panelW = touch ? 980 : 900;
-    const panelH = touch ? 530 : 300;
+    const panelW = Math.min(GAME_WIDTH - 48, 810);
+    const panelH = touch ? Math.min(GAME_HEIGHT - 32, 424) : 282;
     const px = (GAME_WIDTH - panelW) / 2;
     const py = (GAME_HEIGHT - panelH) / 2;
 
     const panel = scene.add.graphics();
-    panel.fillStyle(0x1a1a3a, 0.98);
-    panel.fillRect(px, py, panelW, panelH);
-    panel.lineStyle(2, 0xff4444);
-    panel.strokeRect(px, py, panelW, panelH);
+    drawFrame(panel, px, py, panelW, panelH, 0xff4444);
     this.container.add(panel);
 
     // Title
-    const title = scene.add.text(GAME_WIDTH / 2, py + 8, '👹 Combate contra el Jefe', {
-      fontSize: '16px', color: '#ff4444', fontFamily: 'monospace',
+    const title = scene.add.text(GAME_WIDTH / 2, py + 8, 'Duelo contra el jefe', {
+      fontSize: '16px', color: '#ff7777', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(title);
 
     // Timer
     this.timerText = scene.add.text(GAME_WIDTH / 2, py + 30, `${this.timeLeft.toFixed(1)}s`, {
-      fontSize: '20px', color: '#ff8844', fontFamily: 'monospace',
+      fontSize: '20px', color: '#ff8844', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(this.timerText);
 
     // Target phrase
     const phraseY = py + 60;
     const fontSize = touch ? 14 : 16;
-    const charWidth = touch ? 8.4 : 9.6;
-    const totalWidth = this.targetPhrase.length * charWidth;
-    const startX = GAME_WIDTH / 2 - totalWidth / 2;
 
     const phraseBg = scene.add.graphics();
-    phraseBg.fillStyle(0x111122, 0.9);
+    phraseBg.fillStyle(retro.backdrop, 0.9);
     phraseBg.fillRect(px + 10, phraseY - 5, panelW - 20, 26);
     this.container.add(phraseBg);
 
-    for (let i = 0; i < this.targetPhrase.length; i++) {
-      const charText = scene.add.text(startX + i * charWidth, phraseY, this.targetPhrase[i], {
-        fontSize: `${fontSize}px`, color: '#666666', fontFamily: 'monospace',
-      });
-      this.container.add(charText);
-      this.charTexts.push(charText);
+    const phrase = [...this.targetPhrase].map(character => scene.add.text(0, phraseY, character, {
+      fontSize: `${fontSize}px`, color: retro.muted, fontFamily: PIXEL_FONT,
+    }));
+    const totalWidth = phrase.reduce((sum, character) => sum + character.width + 1, 0) - 1;
+    let charX = (GAME_WIDTH - totalWidth) / 2;
+    for (const character of phrase) {
+      character.setX(charX);
+      charX += character.width + 1;
     }
+    this.charTexts.push(...phrase);
+    this.container.add(phrase);
 
     if (touch) {
       // Virtual QWERTY keyboard
@@ -418,7 +382,7 @@ export class TypingChallenge {
         'asdfghjkl',
         'zxcvbnm',
       ];
-      const kw = 30, kh = 28, gap = 3;
+      const kw = 49, kh = 44, gap = 5;
       const kbY = py + 100;
 
       rows.forEach((row, ri) => {
@@ -429,19 +393,20 @@ export class TypingChallenge {
           const ch = row[ci];
           addVirtualKey(scene, this.container,
             rx + ci * (kw + gap), ry, kw, kh,
-            ch, () => this.onVirtualKey(ch), 0x333355, '#ffffff', '12px');
+            ch, () => this.onVirtualKey(ch), retro.button, '#ffffff', '12px');
         }
       });
 
       // Space, backspace row
       const lastRowY = kbY + 3 * (kh + gap);
-      const spaceW = 200;
+      const spaceW = 245;
+      const actionWidth = spaceW + 90 + gap;
       addVirtualKey(scene, this.container,
-        GAME_WIDTH / 2 - spaceW / 2, lastRowY, spaceW, kh,
-        'espacio', () => this.onVirtualKey(' '), 0x444466, '#aaaaaa', '11px');
+        GAME_WIDTH / 2 - actionWidth / 2, lastRowY, spaceW, kh,
+        'espacio', () => this.onVirtualKey(' '), retro.hover, retro.muted, '11px');
 
       addVirtualKey(scene, this.container,
-        GAME_WIDTH / 2 + spaceW / 2 + gap + 5, lastRowY, 80, kh,
+        GAME_WIDTH / 2 + actionWidth / 2 - 90, lastRowY, 90, kh,
         '⌫', () => this.onVirtualKey('Backspace'), 0x553333, '#ff8888', '13px');
 
       // Special chars row (accents, punctuation)
@@ -456,7 +421,7 @@ export class TypingChallenge {
       });
     } else {
       const hint = scene.add.text(GAME_WIDTH / 2, py + panelH - 25, 'Escribe el texto exacto. Cada letra correcta cambia de color.', {
-        fontSize: '12px', color: '#555555', fontFamily: 'monospace',
+        fontSize: '12px', color: retro.muted, fontFamily: PIXEL_FONT,
       }).setOrigin(0.5, 0);
       this.container.add(hint);
     }
@@ -488,7 +453,7 @@ export class TypingChallenge {
         if (this.typedText.length > 0) {
           const idx = this.typedText.length - 1;
           if (idx < this.charTexts.length) {
-            this.charTexts[idx].setColor('#666666');
+            this.charTexts[idx].setColor(retro.muted);
           }
           this.typedText = this.typedText.slice(0, -1);
         }
@@ -514,12 +479,13 @@ export class TypingChallenge {
       if (this.typedText.length > 0) {
         const idx = this.typedText.length - 1;
         if (idx < this.charTexts.length) {
-          this.charTexts[idx].setColor('#666666');
+          this.charTexts[idx].setColor(retro.muted);
         }
         this.typedText = this.typedText.slice(0, -1);
       }
     } else {
-      this.typedText += key;
+      const expected = this.targetPhrase[this.typedText.length];
+      this.typedText += key === expected?.toLowerCase() ? expected : key;
       this.updateCharColors();
 
       if (this.typedText.length >= this.targetPhrase.length) {
@@ -533,12 +499,12 @@ export class TypingChallenge {
     for (let i = 0; i < this.charTexts.length; i++) {
       if (i < this.typedText.length) {
         if (this.typedText[i] === this.targetPhrase[i]) {
-          this.charTexts[i].setColor('#44ff44');
+          this.charTexts[i].setColor('#88ee77');
         } else {
-          this.charTexts[i].setColor('#ff4444');
+          this.charTexts[i].setColor('#ff7777');
         }
       } else {
-        this.charTexts[i].setColor('#666666');
+        this.charTexts[i].setColor(retro.muted);
       }
     }
   }
@@ -559,14 +525,11 @@ export class TypingChallenge {
 
     this.container.removeAll(true);
 
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.8);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
     const flash = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 20,
       success ? '¡Jefe derrotado!' : 'No pudiste vencer al jefe...', {
-        fontSize: '18px', color: success ? '#44ff44' : '#ff4444', fontFamily: 'monospace',
+        fontSize: '18px', color: success ? '#88ee77' : '#ff7777', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5).setDepth(401);
     this.container.add(flash);
 
@@ -578,13 +541,10 @@ export class TypingChallenge {
   showResult(title: string, lines: string[], autoCloseMs = 2000): void {
     this.container.removeAll(true);
 
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.7);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
     const text = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2, `${title}\n\n${lines.join('\n')}`, {
-      fontSize: '14px', color: '#ffcc00', fontFamily: 'monospace',
+      fontSize: '14px', color: '#ffcc00', fontFamily: PIXEL_FONT,
       backgroundColor: '#000000cc', padding: { x: 25, y: 18 },
       align: 'center',
     }).setOrigin(0.5).setDepth(401);
@@ -674,41 +634,31 @@ export class MemoryChallenge {
     const py = (GAME_HEIGHT - panelH) / 2;
 
     // Overlay
-    const overlay = scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.85);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    overlay.setInteractive(
-      new Phaser.Geom.Rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT),
-      Phaser.Geom.Rectangle.Contains,
-    );
-    this.container.add(overlay);
+    drawBackdrop(scene, this.container);
 
     // Panel
     const panel = scene.add.graphics();
-    panel.fillStyle(0x1a1a3a, 0.98);
-    panel.fillRect(px, py, panelW, panelH);
-    panel.lineStyle(2, isElite ? 0xaa44ff : 0xff8844);
-    panel.strokeRect(px, py, panelW, panelH);
+    drawFrame(panel, px, py, panelW, panelH, isElite ? 0xaa44ff : 0xff8844);
     this.container.add(panel);
 
     // Title
     const titleIcon = isElite ? '💀' : '⚔';
-    const titleText = isElite ? 'Combate Élite — Memorión' : 'Combate — Memorión';
-    const titleColor = isElite ? '#aa44ff' : '#ff8844';
+    const titleText = isElite ? 'Combate de élite' : 'Combate';
+    const titleColor = isElite ? '#dba3ff' : '#ff8844';
     const title = scene.add.text(GAME_WIDTH / 2, py + 10, `${titleIcon} ${titleText}`, {
-      fontSize: '16px', color: titleColor, fontFamily: 'monospace',
+      fontSize: '16px', color: titleColor, fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(title);
 
     // Errors counter
-    this.errorsText = scene.add.text(GAME_WIDTH / 2, py + 32, `Intentos fallidos: 0 / ${this.maxErrors}`, {
-      fontSize: '13px', color: '#aaaaaa', fontFamily: 'monospace',
+    this.errorsText = scene.add.text(GAME_WIDTH / 2, py + 32, `Fallos: 0 / ${this.maxErrors}`, {
+      fontSize: '13px', color: retro.muted, fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(this.errorsText);
 
     // Instructions
     const inst = scene.add.text(GAME_WIDTH / 2, py + 50, 'Encuentra todas las parejas', {
-      fontSize: '12px', color: '#888888', fontFamily: 'monospace',
+      fontSize: '12px', color: retro.muted, fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.container.add(inst);
 
@@ -756,19 +706,19 @@ export class MemoryChallenge {
   }
 
   private drawCardBack(g: Phaser.GameObjects.Graphics, x: number, y: number, w: number, h: number, hover = false): void {
-    g.fillStyle(hover ? 0x444466 : 0x2a2a4a, 1);
+    g.fillStyle(hover ? retro.hover : retro.panel, 1);
     g.fillRoundedRect(x, y, w, h, 6);
-    g.lineStyle(2, hover ? 0x8888cc : 0x555577);
+    g.lineStyle(2, hover ? retro.jade : retro.line);
     g.strokeRoundedRect(x, y, w, h, 6);
     // Question mark
-    g.fillStyle(hover ? 0x8888cc : 0x555577);
+    g.fillStyle(hover ? retro.jade : retro.line);
     g.fillRoundedRect(x + w / 2 - 8, y + h / 2 - 10, 16, 20, 4);
   }
 
   private drawCardFace(g: Phaser.GameObjects.Graphics, x: number, y: number, w: number, h: number, matched: boolean): void {
-    g.fillStyle(matched ? 0x224422 : 0x333355, 1);
+    g.fillStyle(matched ? 0x224422 : retro.button, 1);
     g.fillRoundedRect(x, y, w, h, 6);
-    g.lineStyle(2, matched ? 0x44aa44 : 0x8888cc);
+    g.lineStyle(2, matched ? 0x44aa44 : retro.jade);
     g.strokeRoundedRect(x, y, w, h, 6);
   }
 
@@ -818,9 +768,9 @@ export class MemoryChallenge {
       } else {
         // No match — count error
         this.errors++;
-        this.errorsText.setText(`Intentos fallidos: ${this.errors} / ${this.maxErrors}`);
+        this.errorsText.setText(`Fallos: ${this.errors} / ${this.maxErrors}`);
         if (this.errors >= this.maxErrors) {
-          this.errorsText.setColor('#ff4444');
+          this.errorsText.setColor('#ff7777');
         }
 
         this.scene.time.delayedCall(700, () => {
@@ -873,14 +823,11 @@ export class MemoryChallenge {
 
     this.container.removeAll(true);
 
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.8);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
     const flash = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 20,
       success ? '¡Victoria! Todas las parejas encontradas' : 'Derrota... Demasiados intentos fallidos', {
-        fontSize: '16px', color: success ? '#44ff44' : '#ff4444', fontFamily: 'monospace',
+        fontSize: '16px', color: success ? '#88ee77' : '#ff7777', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5).setDepth(401);
     this.container.add(flash);
 
@@ -892,13 +839,10 @@ export class MemoryChallenge {
   showResult(title: string, lines: string[], autoCloseMs = 2500): void {
     this.container.removeAll(true);
 
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.7);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
     const text = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2, `${title}\n\n${lines.join('\n')}`, {
-      fontSize: '14px', color: '#ffcc00', fontFamily: 'monospace',
+      fontSize: '14px', color: '#ffcc00', fontFamily: PIXEL_FONT,
       backgroundColor: '#000000cc', padding: { x: 25, y: 18 },
       align: 'center',
     }).setOrigin(0.5).setDepth(401);

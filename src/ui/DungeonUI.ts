@@ -1,203 +1,176 @@
 import Phaser from 'phaser';
-import { GAME_WIDTH, GAME_HEIGHT } from '../core/Constants';
-import type { DungeonData, DungeonRoom } from '../systems/dungeon/DungeonGenerator';
-import { RoomType } from '../systems/dungeon/DungeonGenerator';
+import { GAME_HEIGHT, GAME_WIDTH } from '../core/Constants';
 import { eventBus } from '../core/EventBus';
+import type { DungeonData, DungeonRoom, RoomType } from '../systems/dungeon/DungeonGenerator';
+import { addRetroButton, drawBackdrop, drawFrame, retro } from './RetroUI';
 
-const ROOM_COLORS: Record<RoomType, number> = {
-  [RoomType.COMBAT]: 0xcc4444,
-  [RoomType.CHEST]: 0xffcc00,
-  [RoomType.ELITE]: 0xaa44ff,
-  [RoomType.BOSS]: 0xff2222,
-  [RoomType.REST]: 0x44cc44,
-};
-
-const ROOM_LABELS: Record<RoomType, string> = {
-  [RoomType.COMBAT]: 'Combate',
-  [RoomType.CHEST]: 'Cofre',
-  [RoomType.ELITE]: 'Élite',
-  [RoomType.BOSS]: 'Jefe',
-  [RoomType.REST]: 'Descanso',
-};
-
-const ROOM_ICONS: Record<RoomType, string> = {
-  [RoomType.COMBAT]: '⚔',
-  [RoomType.CHEST]: '📦',
-  [RoomType.ELITE]: '💀',
-  [RoomType.BOSS]: '👹',
-  [RoomType.REST]: '🏕',
+const roomTypes: Record<RoomType, { label: string; glyph: string; color: number }> = {
+  combat: { label: 'Combate', glyph: '⚔', color: 0xcc4444 },
+  chest: { label: 'Cofre', glyph: '📦', color: 0xffcc00 },
+  elite: { label: 'Élite', glyph: '💀', color: 0xaa44ff },
+  boss: { label: 'Jefe', glyph: '👹', color: 0xff2222 },
+  rest: { label: 'Descanso', glyph: '🏕', color: 0x44cc44 },
 };
 
 export class DungeonUI {
-  private scene: Phaser.Scene;
+  private readonly scene: Phaser.Scene;
+  private readonly readVitals: () => { hp: number; maxHP: number; gold: number };
   private container: Phaser.GameObjects.Container;
   dungeonData: DungeonData | null = null;
-  private readonly SCALE = 12;
-  private readonly OFFSET_X = 100;
-  private readonly OFFSET_Y = 80;
+  private vitals: Phaser.GameObjects.Text | null = null;
+  private mapX = 0;
+  private mapY = 0;
+  private scale = 1;
 
-  constructor(scene: Phaser.Scene) {
+  constructor(
+    scene: Phaser.Scene,
+    readVitals: () => { hp: number; maxHP: number; gold: number },
+  ) {
     this.scene = scene;
+    this.readVitals = readVitals;
     this.container = scene.add.container(0, 0).setDepth(260).setVisible(false);
   }
 
   show(dungeon: DungeonData): void {
     this.dungeonData = dungeon;
-    this.render();
+    this.render(dungeon);
   }
 
-  private render(): void {
-    const dungeon = this.dungeonData!;
+  refreshVitals(): void {
+    if (!this.vitals?.active) return;
+    const { hp, maxHP, gold } = this.readVitals();
+    this.vitals.setText(`Muralla ${hp}/${maxHP}    Oro ${gold.toLocaleString('es-ES')}`);
+  }
+
+  private render(dungeon: DungeonData): void {
     this.container.removeAll(true);
+    drawBackdrop(this.scene, this.container);
 
-    // Overlay
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.85);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    const inset = 24;
+    const width = GAME_WIDTH - 2 * inset;
+    const mapWidth = Math.round(width * 0.68);
+    const mapHeight = GAME_HEIGHT - 146;
+    const mapTop = 67;
+    const sideX = inset + mapWidth + 12;
+    const sideWidth = GAME_WIDTH - sideX - inset;
+    const panels = this.scene.add.graphics();
+    drawFrame(panels, inset, mapTop, mapWidth, mapHeight, retro.amber, 0x111122);
+    drawFrame(panels, sideX, mapTop, sideWidth, mapHeight);
+    this.container.add(panels);
 
-    // Title
-    const title = this.scene.add.text(GAME_WIDTH / 2, 15, `Calabozo — Dificultad ${dungeon.difficulty}`, {
-      fontSize: '20px', color: '#ffcc00', fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    this.container.add(title);
+    const title = this.scene.add.text(inset, 18, 'Calabozo', {
+      fontSize: '28px', color: '#ffcc00', fontFamily: retro.ui, fontStyle: 'bold',
+    });
+    this.vitals = this.scene.add.text(GAME_WIDTH - inset, 29, '', {
+      fontSize: '16px', color: '#ffcc00', fontFamily: retro.code,
+    }).setOrigin(1, 0);
+    this.container.add([title, this.vitals]);
+    this.refreshVitals();
 
-    // Legend
-    const legendY = 42;
-    const legendTypes: RoomType[] = ['combat', 'chest', 'elite', 'boss', 'rest'];
-    const legendStartX = GAME_WIDTH / 2 - legendTypes.length * 65;
-    legendTypes.forEach((type, i) => {
-      const lx = legendStartX + i * 130;
-      const lg = this.scene.add.graphics();
-      lg.fillStyle(ROOM_COLORS[type], 0.8);
-      lg.fillRect(lx, legendY, 10, 10);
-      this.container.add(lg);
-      const lt = this.scene.add.text(lx + 14, legendY, ROOM_LABELS[type], {
-        fontSize: '12px', color: '#aaaaaa', fontFamily: 'monospace',
-      });
-      this.container.add(lt);
+    const cleared = dungeon.rooms.filter(room => room.cleared).length;
+    const sidebarTitle = this.scene.add.text(sideX + 16, mapTop + 17, 'Salas del calabozo', {
+      fontSize: '18px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
+    });
+    const status = this.scene.add.text(sideX + 16, mapTop + 47, `${cleared} de ${dungeon.rooms.length} exploradas\nDificultad ${dungeon.difficulty}`, {
+      fontSize: '14px', color: retro.muted, fontFamily: retro.code, lineSpacing: 4,
+    });
+    this.container.add([sidebarTitle, status]);
+
+    Object.values(roomTypes).forEach(({ label, glyph, color }, index) => {
+      const row = mapTop + 110 + index * 36;
+      panels.fillStyle(color);
+      panels.fillRect(sideX + 16, row + 3, 5, 18);
+      const symbol = this.scene.add.text(sideX + 39, row + 12, glyph, {
+        fontSize: '17px', color: retro.ink, fontFamily: retro.code,
+      }).setOrigin(0.5);
+      const text = this.scene.add.text(sideX + 59, row + 12, label, {
+        fontSize: '16px', color: retro.ink, fontFamily: retro.ui,
+      }).setOrigin(0, 0.5);
+      this.container.add([symbol, text]);
     });
 
-    // Draw connections
-    const graphics = this.scene.add.graphics();
-    for (const room of dungeon.rooms) {
-      for (const connId of room.connections) {
-        const conn = dungeon.rooms[connId];
-        if (conn) {
-          const x1 = this.OFFSET_X + (room.x + room.width / 2) * this.SCALE;
-          const y1 = this.OFFSET_Y + (room.y + room.height / 2) * this.SCALE;
-          const x2 = this.OFFSET_X + (conn.x + conn.width / 2) * this.SCALE;
-          const y2 = this.OFFSET_Y + (conn.y + conn.height / 2) * this.SCALE;
+    const maxX = Math.max(1, ...dungeon.rooms.map(room => room.x + room.width));
+    const maxY = Math.max(1, ...dungeon.rooms.map(room => room.y + room.height));
+    this.scale = Math.min((mapWidth - 30) / maxX, (mapHeight - 30) / maxY);
+    this.mapX = inset + (mapWidth - maxX * this.scale) / 2;
+    this.mapY = mapTop + (mapHeight - maxY * this.scale) / 2;
 
-          // Highlight path if both rooms cleared or one is accessible
-          const bothCleared = room.cleared && conn.cleared;
-          const oneAccessible = this.isAccessible(room, dungeon) || this.isAccessible(conn, dungeon);
-          graphics.lineStyle(2, bothCleared ? 0x44aa44 : oneAccessible ? 0x888888 : 0x444444);
-          graphics.lineBetween(x1, y1, x2, y2);
-        }
+    const paths = this.scene.add.graphics();
+    for (const room of dungeon.rooms) {
+      for (const connectionId of room.connections) {
+        const adjacent = dungeon.rooms[connectionId];
+        if (!adjacent || adjacent.id <= room.id) continue;
+        const cleared = room.cleared && adjacent.cleared;
+        paths.lineStyle(3, cleared ? 0x44aa44 : room.cleared || adjacent.cleared ? 0x888888 : 0x444444);
+        paths.lineBetween(
+          this.mapX + (room.x + room.width / 2) * this.scale,
+          this.mapY + (room.y + room.height / 2) * this.scale,
+          this.mapX + (adjacent.x + adjacent.width / 2) * this.scale,
+          this.mapY + (adjacent.y + adjacent.height / 2) * this.scale,
+        );
       }
     }
-    this.container.add(graphics);
+    this.container.add(paths);
+    dungeon.rooms.forEach(room => this.drawRoom(room, dungeon));
 
-    // Draw rooms
-    for (const room of dungeon.rooms) {
-      this.drawRoom(room, dungeon);
-    }
-
-    // Info text
-    const clearedCount = dungeon.rooms.filter(r => r.cleared).length;
-    const infoText = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 60, `Salas exploradas: ${clearedCount} / ${dungeon.rooms.length}`, {
-      fontSize: '14px', color: '#888888', fontFamily: 'monospace',
-    }).setOrigin(0.5);
-    this.container.add(infoText);
-
-    // Back button
-    const backBtn = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 30, '[ Volver ]', {
-      fontSize: '16px', color: '#ffffff', fontFamily: 'monospace',
-      backgroundColor: '#444444', padding: { x: 20, y: 8 },
-    }).setOrigin(0.5).setInteractive();
-    backBtn.on('pointerover', () => backBtn.setStroke('#ffff44', 2));
-    backBtn.on('pointerout', () => backBtn.setStroke('', 0));
-    backBtn.on('pointerdown', () => this.hide());
-    this.container.add(backBtn);
-
+    addRetroButton(this.scene, this.container, GAME_WIDTH / 2, GAME_HEIGHT - 39, 200, 'Volver', () => this.hide());
     this.container.setVisible(true);
   }
 
-  /** A room is accessible if it's the start (room 0) or connected to a cleared room */
-  private isAccessible(room: DungeonRoom, dungeon: DungeonData): boolean {
-    if (room.id === 0) return true;
-    return room.connections.some(connId => dungeon.rooms[connId]?.cleared);
-  }
-
   private drawRoom(room: DungeonRoom, dungeon: DungeonData): void {
-    const x = this.OFFSET_X + room.x * this.SCALE;
-    const y = this.OFFSET_Y + room.y * this.SCALE;
-    const w = room.width * this.SCALE;
-    const h = room.height * this.SCALE;
-    const color = ROOM_COLORS[room.type];
-    const accessible = this.isAccessible(room, dungeon) && !room.cleared;
+    const x = this.mapX + room.x * this.scale;
+    const y = this.mapY + room.y * this.scale;
+    const w = room.width * this.scale;
+    const h = room.height * this.scale;
+    const kind = roomTypes[room.type];
+    const available = !room.cleared && (room.id === 0 || room.connections.some(id => dungeon.rooms[id]?.cleared));
+    const plate = this.scene.add.graphics();
+    const paint = (hovered: boolean) => {
+      plate.clear();
+      plate.fillStyle(room.cleared ? 0x333333 : kind.color, room.cleared ? 0.56 : hovered ? 1 : available ? 0.79 : 0.23);
+      plate.fillRect(x, y, w, h);
+      const border = hovered ? 0xffff44 : room.cleared ? 0x44aa44 : available ? 0xffffff : kind.color;
+      plate.lineStyle(available ? 2 : 1, border, available ? 0.94 : 0.58);
+      plate.strokeRect(x, y, w, h);
+      if (available) {
+        plate.fillStyle(0xffffff, 0.35);
+        plate.fillRect(x + 3, y + 4, Math.min(16, w - 6), 2);
+      }
+    };
+    paint(false);
+    const showCaption = w >= 58 && h >= 38;
+    const iconSize = Math.max(12, Math.min(24, Math.floor(Math.min(w, h) * (showCaption ? 0.46 : 0.65))));
+    const badge = this.scene.add.graphics();
+    badge.fillStyle(0x111122, available ? 0.87 : 0.72);
+    const iconY = y + h / 2 - (showCaption ? 7 : 0);
+    const badgeSize = Math.min(iconSize + 6, w - 4, h - 4);
+    badge.fillRect(x + w / 2 - badgeSize / 2, iconY - badgeSize / 2, badgeSize, badgeSize);
+    const icon = this.scene.add.text(x + w / 2, iconY, kind.glyph, {
+      fontSize: `${iconSize}px`, color: retro.ink, fontFamily: retro.code,
+    }).setOrigin(0.5).setAlpha(room.cleared ? 0.58 : available ? 1 : 0.85);
+    this.container.add([plate, badge, icon]);
 
-    const g = this.scene.add.graphics();
-
-    if (room.cleared) {
-      g.fillStyle(0x333333, 0.5);
-      g.fillRect(x, y, w, h);
-      g.lineStyle(1, 0x44aa44, 0.6);
-      g.strokeRect(x, y, w, h);
-    } else if (accessible) {
-      g.fillStyle(color, 0.8);
-      g.fillRect(x, y, w, h);
-      g.lineStyle(2, 0xffffff, 0.9);
-      g.strokeRect(x, y, w, h);
-    } else {
-      g.fillStyle(color, 0.2);
-      g.fillRect(x, y, w, h);
-      g.lineStyle(1, 0x555555, 0.4);
-      g.strokeRect(x, y, w, h);
+    if (showCaption) {
+      const caption = this.scene.add.text(x + w / 2, y + h / 2 + 11,
+        room.cleared ? 'Limpia' : kind.label, {
+          fontSize: '11px', color: retro.ink, fontFamily: retro.code,
+          backgroundColor: '#111122', padding: {x: 4, y: 1},
+        }).setOrigin(0.5);
+      this.container.add(caption);
     }
-    this.container.add(g);
 
-    // Icon + label
-    const icon = ROOM_ICONS[room.type];
-    const labelColor = room.cleared ? '#666666' : accessible ? '#ffffff' : '#666666';
-    const label = this.scene.add.text(x + w / 2, y + h / 2 - 6, icon, {
-      fontSize: '14px', color: labelColor, fontFamily: 'monospace',
-    }).setOrigin(0.5);
-    this.container.add(label);
-
-    const nameLabel = this.scene.add.text(x + w / 2, y + h / 2 + 10, room.cleared ? 'Limpia' : ROOM_LABELS[room.type], {
-      fontSize: '8px', color: labelColor, fontFamily: 'monospace',
-    }).setOrigin(0.5);
-    this.container.add(nameLabel);
-
-    // Interactive only if accessible and not cleared
-    if (accessible) {
-      const hitArea = this.scene.add.rectangle(x + w / 2, y + h / 2, w, h).setInteractive();
-      hitArea.setAlpha(0.01);
-      hitArea.on('pointerover', () => {
-        g.clear();
-        g.fillStyle(color, 1);
-        g.fillRect(x, y, w, h);
-        g.lineStyle(2, 0xffff44, 1);
-        g.strokeRect(x, y, w, h);
+    if (!available) return;
+    const hit = this.scene.add.rectangle(x + w / 2, y + h / 2, w, h)
+      .setAlpha(0.01).setInteractive({ useHandCursor: true });
+    hit.on('pointerover', () => paint(true));
+    hit.on('pointerout', () => paint(false));
+    hit.on('pointerdown', () => {
+      eventBus.emit('dungeon:enterRoom', room);
+      this.scene.time.delayedCall(100, () => {
+        if (this.container.visible) this.render(dungeon);
       });
-      hitArea.on('pointerout', () => {
-        g.clear();
-        g.fillStyle(color, 0.8);
-        g.fillRect(x, y, w, h);
-        g.lineStyle(2, 0xffffff, 0.9);
-        g.strokeRect(x, y, w, h);
-      });
-      hitArea.on('pointerdown', () => {
-        eventBus.emit('dungeon:enterRoom', room);
-        // Re-render to update visuals
-        this.scene.time.delayedCall(100, () => {
-          if (this.container.visible) this.render();
-        });
-      });
-      this.container.add(hitArea);
-    }
+    });
+    this.container.add(hit);
   }
 
   hide(): void {

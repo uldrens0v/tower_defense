@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
-import { GAME_WIDTH, MAP_OFFSET_X, MAP_OFFSET_Y, MAP_HEIGHT, IS_MOBILE } from '../core/Constants';
+import { GAME_WIDTH, MAP_OFFSET_Y, MAP_HEIGHT, PIXEL_FONT } from '../core/Constants';
 import { eventBus } from '../core/EventBus';
+import { drawFrame, retro } from './RetroUI';
 
 export interface WaveEnemyCount {
   enemyId: string;
@@ -8,14 +9,6 @@ export interface WaveEnemyCount {
   total: number;
   alive: number;
 }
-
-// ── Layout constants ──────────────────────────────────────────────────────────
-// Mobile HUD (40px tall):
-//  [Ronda / Timer]   |   [🏰 HP]   |   [💰 / 💎]
-//   x=12                  x=CX          x=GW-95
-//
-// Desktop HUD (40px tall): unchanged layout
-// ─────────────────────────────────────────────────────────────────────────────
 
 export class HUD {
   private scene: Phaser.Scene;
@@ -45,80 +38,35 @@ export class HUD {
     this.scene = scene;
     this.container = scene.add.container(0, 0).setDepth(100);
 
-    const BAR_H = IS_MOBILE ? 40 : 40;
+    const stats = scene.add.graphics();
+    for (const [x, width] of [[8, 118], [133, 140], [280, 141]]) {
+      drawFrame(stats, x, 4, width, MAP_OFFSET_Y - 8, retro.line, retro.panel);
+    }
+    this.container.add(stats);
 
-    // Top bar background
-    const topBar = scene.add.graphics();
-    topBar.fillStyle(0x000000, 0.75);
-    topBar.fillRect(0, 0, GAME_WIDTH, BAR_H);
-    this.container.add(topBar);
-
-    // ── Positions ────────────────────────────────────────────────────────────
-    // On mobile: wave on far-left, HP centred, resources on far-right.
-    // The three groups never overlap: wave ends ~200px, HP is 340-560px, gold starts at GW-95=805px.
-    const hpCenterX   = IS_MOBILE ? GAME_WIDTH / 2       : MAP_OFFSET_X + 720;
-    const waveX       = IS_MOBILE ? 12                   : MAP_OFFSET_X + 10;
-    const waveY       = IS_MOBILE ? 5                    : 8;
-    const timerY      = IS_MOBILE ? 23                   : 26;
-    const resX        = IS_MOBILE ? GAME_WIDTH - 95      : GAME_WIDTH - 150;
-    const resY1       = IS_MOBILE ? 5                    : 8;
-    const resY2       = IS_MOBILE ? 23                   : 24;
-    const hpTextY     = IS_MOBILE ? 4                    : 8;
-    const hpBarY      = IS_MOBILE ? 25                   : 24;
-    const hpBarW      = IS_MOBILE ? 120                  : 140;
-    const hpBarH      = IS_MOBILE ? 7                    : 8;
-    const fontSize    = IS_MOBILE ? '14px'               : '12px';
-    const waveFSize   = IS_MOBILE ? '15px'               : '14px';
-    const resFSize    = IS_MOBILE ? '14px'               : '13px';
-
-    // ── Wall HP ───────────────────────────────────────────────────────────────
     this.wallHPBar = scene.add.graphics();
-    this.container.add(this.wallHPBar);
-
-    this.wallHPText = scene.add.text(hpCenterX, hpTextY, '🏰 100/100', {
-      fontSize, color: '#ffffff', fontFamily: 'monospace',
+    this.wallHPText = scene.add.text(203, 5, '', {
+      fontSize: '15px', color: retro.ink, fontFamily: PIXEL_FONT, fontStyle: 'bold',
     }).setOrigin(0.5, 0);
-    this.container.add(this.wallHPText);
+    this.container.add([this.wallHPBar, this.wallHPText]);
 
-    // Store bar geometry for drawWallHP()
-    this.container.setData('hpCenterX', hpCenterX);
-    this.container.setData('hpBarY',    hpBarY);
-    this.container.setData('hpBarW',    hpBarW);
-    this.container.setData('hpBarH',    hpBarH);
-
-    // ── Wave info ─────────────────────────────────────────────────────────────
-    this.waveText = scene.add.text(waveX, waveY, 'Ronda 0', {
-      fontSize: waveFSize, color: '#ffcc00', fontFamily: 'monospace',
-      padding: { x: 2, y: 1 },
-    }).setInteractive();
-    this.container.add(this.waveText);
-
-    this.waveText.on('pointerover', () => {
-      this.waveText.setStroke('#ffff44', 2);
-      this.showWaveTooltip();
+    this.waveText = scene.add.text(18, 8, 'Ronda 0', {
+      fontSize: '16px', color: '#ffcc00', fontFamily: PIXEL_FONT, fontStyle: 'bold',
+    }).setInteractive({ useHandCursor: true });
+    this.waveText.on('pointerover', () => this.showWaveTooltip());
+    this.waveText.on('pointerout', () => this.hideWaveTooltip());
+    this.timerText = scene.add.text(18, 25, '', {
+      fontSize: '11px', color: retro.muted, fontFamily: PIXEL_FONT,
     });
-    this.waveText.on('pointerout', () => {
-      this.waveText.setStroke('', 0);
-      this.hideWaveTooltip();
-    });
+    this.container.add([this.waveText, this.timerText]);
 
-    this.timerText = scene.add.text(waveX, timerY, '', {
-      fontSize: IS_MOBILE ? '12px' : '14px', color: '#aaaaaa', fontFamily: 'monospace',
+    this.goldText = scene.add.text(290, 5, 'Oro 0', {
+      fontSize: '14px', color: '#ffcc00', fontFamily: PIXEL_FONT, fontStyle: 'bold',
     });
-    this.container.add(this.timerText);
-
-    // ── Resources ─────────────────────────────────────────────────────────────
-    this.goldText = scene.add.text(resX, resY1, '💰 0', {
-      fontSize: resFSize, color: '#ffcc00', fontFamily: 'monospace',
+    this.crystalText = scene.add.text(290, 22, 'Gemas 0', {
+      fontSize: '13px', color: '#88ddff', fontFamily: PIXEL_FONT,
     });
-    this.container.add(this.goldText);
-
-    this.crystalText = scene.add.text(resX, resY2, '💎 0', {
-      fontSize: resFSize, color: '#88ddff', fontFamily: 'monospace',
-    });
-    this.container.add(this.crystalText);
-
-    // Character portraits (desktop bottom bar)
+    this.container.add([this.goldText, this.crystalText]);
     this.characterPortraits = scene.add.container(10, MAP_OFFSET_Y + MAP_HEIGHT + 40).setDepth(100);
 
     this.drawWallHP();
@@ -126,15 +74,17 @@ export class HUD {
   }
 
   private setupEvents(): void {
-    eventBus.on('wall:damaged', (_hp: unknown, _maxHp: unknown) => {
+    eventBus.on('wall:damaged', (hp: unknown, maxHP: unknown) => {
+      if (typeof hp !== 'number' || !Number.isFinite(hp)
+        || typeof maxHP !== 'number' || !Number.isFinite(maxHP) || maxHP <= 0) return;
       const prevHP = this.wallHP;
-      this.wallHP = _hp as number;
-      this.wallMaxHP = _maxHp as number;
+      this.wallHP = hp;
+      this.wallMaxHP = maxHP;
       this.drawWallHP();
       if (this.wallHP < prevHP) {
         this.wallHPText.setColor('#ff4444');
         this.scene.time.delayedCall(300, () => {
-          this.wallHPText.setColor('#ffffff');
+          this.wallHPText.setColor(retro.ink);
         });
       }
     });
@@ -147,8 +97,8 @@ export class HUD {
     eventBus.on('resources:update', (gold: unknown, crystals: unknown) => {
       this.gold = gold as number;
       this.crystals = crystals as number;
-      this.goldText.setText(`💰 ${this.gold}`);
-      this.crystalText.setText(`💎 ${this.crystals}`);
+      this.goldText.setText(`Oro ${this.gold.toLocaleString('es-ES')}`);
+      this.crystalText.setText(`Gemas ${this.crystals.toLocaleString('es-ES')}`);
     });
   }
 
@@ -185,8 +135,8 @@ export class HUD {
 
     this.waveTooltip = this.scene.add.container(0, 0).setDepth(210);
 
-    const tooltipX = IS_MOBILE ? 4 : MAP_OFFSET_X + 10;
-    const tooltipY = IS_MOBILE ? 40 : 42;
+    const tooltipX = 8;
+    const tooltipY = MAP_OFFSET_Y + 4;
     const rowH = 28;
     const tooltipW = 180;
     const padding = 6;
@@ -212,12 +162,12 @@ export class HUD {
 
         const countColor = entry.alive <= 0 ? '#444444' : '#ffffff';
         const txt = this.scene.add.text(tooltipX + 34, ry + rowH / 2, `${entry.name} x${entry.alive}`, {
-          fontSize: '13px', color: countColor, fontFamily: 'monospace',
+          fontSize: '13px', color: countColor, fontFamily: PIXEL_FONT,
         }).setOrigin(0, 0.5);
         this.waveTooltip!.add(txt);
       } else {
         const txt = this.scene.add.text(tooltipX + tooltipW / 2, ry + rowH / 2, entry.name, {
-          fontSize: '13px', color: '#888888', fontFamily: 'monospace',
+          fontSize: '13px', color: '#888888', fontFamily: PIXEL_FONT,
         }).setOrigin(0.5);
         this.waveTooltip!.add(txt);
       }
@@ -234,7 +184,7 @@ export class HUD {
   showFormationButton(onPress: () => void): void {
     if (this.formationBtn) return;
     this.formationBtn = this.scene.add.text(GAME_WIDTH - 40, 50, '[F]', {
-      fontSize: '16px', color: '#44ff44', fontFamily: 'monospace',
+      fontSize: '16px', color: '#44ff44', fontFamily: PIXEL_FONT,
       backgroundColor: '#333333', padding: { x: 8, y: 4 },
     }).setInteractive().setDepth(100);
     this.formationBtn.on('pointerdown', onPress);
@@ -266,7 +216,7 @@ export class HUD {
       hpBar.fillRect(x + 2, -10, 56 * hpPct, 6);
 
       const nameText = this.scene.add.text(x + 30, -25, char.name.slice(0, 6), {
-        fontSize: '12px', color: '#ffffff', fontFamily: 'monospace',
+        fontSize: '12px', color: '#ffffff', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5, 0);
       this.characterPortraits.add([bg, hpBar, nameText]);
     });
@@ -274,21 +224,16 @@ export class HUD {
 
   private drawWallHP(): void {
     this.wallHPBar.clear();
-    const cx   = (this.container.getData('hpCenterX') as number) ?? GAME_WIDTH / 2;
-    const barW = (this.container.getData('hpBarW')    as number) ?? 140;
-    const barY = (this.container.getData('hpBarY')    as number) ?? 24;
-    const barH = (this.container.getData('hpBarH')    as number) ?? 8;
-    const barX = cx - barW / 2;
-    const pct  = this.wallHP / this.wallMaxHP;
+    const barX = 144;
+    const barWidth = 118;
+    const percent = Phaser.Math.Clamp(this.wallHP / Math.max(1, this.wallMaxHP), 0, 1);
 
-    this.wallHPBar.fillStyle(0x333333);
-    this.wallHPBar.fillRect(barX, barY, barW, barH);
-
-    const color = pct > 0.5 ? 0x44cc44 : pct > 0.2 ? 0xffaa00 : 0xff2222;
+    this.wallHPBar.fillStyle(0x3e3e55);
+    this.wallHPBar.fillRoundedRect(barX, 28, barWidth, 5, 2);
+    const color = percent > 0.5 ? 0x44cc44 : percent > 0.2 ? 0xffaa00 : 0xff4444;
     this.wallHPBar.fillStyle(color);
-    this.wallHPBar.fillRect(barX, barY, barW * pct, barH);
-
-    this.wallHPText.setText(`🏰 ${this.wallHP}/${this.wallMaxHP}`);
+    this.wallHPBar.fillRect(barX, 28, barWidth * percent, 5);
+    this.wallHPText.setText(`Muralla ${this.wallHP}/${this.wallMaxHP}`);
   }
 
   hide(): void {

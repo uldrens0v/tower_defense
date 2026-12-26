@@ -11,7 +11,7 @@ export const gameConfig: Phaser.Types.Core.GameConfig = {
   width: GAME_WIDTH,
   height: GAME_HEIGHT,
   parent: 'app',
-  backgroundColor: '#1a1a2e',
+  transparent: true,
   physics: {
     default: 'arcade',
     arcade: {

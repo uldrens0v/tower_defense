@@ -22,7 +22,7 @@ export const MAP_OFFSET_X = IS_MOBILE
   ? Math.floor((GAME_WIDTH - GRID_COLS * TILE_SIZE) / 2)   // 66 px
   : 176;
 
-export const MAP_OFFSET_Y = IS_MOBILE ? 36 : 40;
+export const MAP_OFFSET_Y = 44;
 
 // ── Derived map dimensions ────────────────────────────────────────────────────
 export const MAP_WIDTH  = GRID_COLS * TILE_SIZE;   // 768 mobile / 1024 desktop
@@ -30,4 +30,11 @@ export const MAP_HEIGHT = GRID_ROWS * TILE_SIZE;   // 432 mobile / 576 desktop
 
 // ── Bottom bar ────────────────────────────────────────────────────────────────
 // Centre Y of the bottom-bar button row
-export const BOTTOM_BAR_Y = MAP_OFFSET_Y + MAP_HEIGHT + (IS_MOBILE ? 26 : 22);
+export const BOTTOM_BAR_Y = (MAP_OFFSET_Y + MAP_HEIGHT + GAME_HEIGHT) / 2;
+
+export const HUD_WAVE_X = IS_MOBILE ? 492 : Math.round(GAME_WIDTH * 0.53);
+export const HUD_CAMERA_X = GAME_WIDTH - (IS_MOBILE ? 262 : 275);
+export const HUD_AUTO_X = GAME_WIDTH - 138;
+export const HUD_MENU_X = GAME_WIDTH - 46;
+
+export const PIXEL_FONT = '"Pixelify Sans", monospace';

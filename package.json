@@ -11,13 +11,17 @@
     "open:android": "npx cap open android"
   },
   "devDependencies": {
+    "@types/three": "^0.184.1",
+    "@types/ws": "^8.18.1",
     "typescript": "~5.9.3",
-    "vite": "^8.0.1"
+    "vite": "^8.0.1",
+    "ws": "^8.21.0"
   },
   "dependencies": {
     "@capacitor/android": "^8.2.0",
     "@capacitor/cli": "^8.2.0",
     "@capacitor/core": "^8.2.0",
-    "phaser": "^3.90.0"
+    "phaser": "^3.90.0",
+    "three": "^0.184.0"
   }
 }

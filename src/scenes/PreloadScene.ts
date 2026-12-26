@@ -1,11 +1,7 @@
 import Phaser from 'phaser';
+import { drawFrame, retro } from '../ui/RetroUI';
 
 export class PreloadScene extends Phaser.Scene {
-  private progressBar!: Phaser.GameObjects.Graphics;
-  private progressBox!: Phaser.GameObjects.Graphics;
-  private loadingText!: Phaser.GameObjects.Text;
-  private percentText!: Phaser.GameObjects.Text;
-
   constructor() {
     super({ key: 'PreloadScene' });
   }
@@ -14,43 +10,36 @@ export class PreloadScene extends Phaser.Scene {
     const { width, height } = this.cameras.main;
     const centerX = width / 2;
     const centerY = height / 2;
+    const background = this.add.graphics();
+    background.fillStyle(retro.backdrop);
+    background.fillRect(0, 0, width, height);
+    drawFrame(background, centerX - 220, centerY - 103, 440, 206, retro.amber);
 
-    this.progressBox = this.add.graphics();
-    this.progressBox.fillStyle(0x222222, 0.8);
-    this.progressBox.fillRect(centerX - 160, centerY - 15, 320, 30);
-
-    this.progressBar = this.add.graphics();
-
-    this.loadingText = this.add.text(centerX, centerY - 40, 'Cargando...', {
-      fontSize: '20px',
-      color: '#ffffff',
-      fontFamily: 'monospace',
+    this.add.text(centerX, centerY - 58, 'TOWER DEFENSE', {
+      color: retro.ink, fontFamily: retro.code, fontStyle: 'bold', fontSize: '32px',
+    }).setOrigin(0.5);
+    this.add.text(centerX, centerY - 22, 'Preparando el campo de batalla', {
+      color: retro.muted, fontFamily: retro.ui, fontSize: '15px',
+    }).setOrigin(0.5);
+    const progress = this.add.graphics();
+    const percent = this.add.text(centerX, centerY + 53, '0 %', {
+      color: '#ffcc00', fontFamily: retro.code, fontSize: '13px',
     }).setOrigin(0.5);
 
-    this.percentText = this.add.text(centerX, centerY, '0%', {
-      fontSize: '16px',
-      color: '#ffffff',
-      fontFamily: 'monospace',
-    }).setOrigin(0.5);
-
-    // Simulate loading with a tween since we use generated textures
     this.tweens.addCounter({
       from: 0,
       to: 100,
       duration: 800,
-      onUpdate: (tween: Phaser.Tweens.Tween) => {
-        const value = (tween.getValue() ?? 0) / 100;
-        this.progressBar.clear();
-        this.progressBar.fillStyle(0x44aa44, 1);
-        this.progressBar.fillRect(centerX - 155, centerY - 10, 310 * value, 20);
-        this.percentText.setText(`${Math.floor(value * 100)}%`);
+      onUpdate: tween => {
+        const value = tween.getValue() ?? 0;
+        progress.clear();
+        for (let i = 0; i < 20; i++) {
+          progress.fillStyle(value >= (i + 1) * 5 ? retro.amber : retro.button);
+          progress.fillRect(centerX - 150 + i * 15, centerY + 17, 12, 12);
+        }
+        percent.setText(`${Math.floor(value)} %`);
       },
-      onComplete: () => {
-        this.loadingText.setText('¡Listo!');
-        this.time.delayedCall(300, () => {
-          this.scene.start('GameScene');
-        });
-      },
+      onComplete: () => this.scene.start('GameScene'),
     });
   }
 }

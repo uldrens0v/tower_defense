@@ -9,12 +9,19 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <title>Tower Defense RPG</title>
     <style>
+      @font-face {
+        font-family: "Pixelify Sans";
+        src: url("/assets/fonts/pixelify-sans.ttf") format("truetype");
+        font-style: normal;
+        font-weight: 400 700;
+        font-display: swap;
+      }
       * { margin: 0; padding: 0; box-sizing: border-box; }
 
       html, body {
         width: 100%;
         height: 100%;
-        background: #000;
+        background: #0a0a16;
         overflow: hidden;
         touch-action: none;
         -webkit-touch-callout: none;
@@ -36,9 +43,9 @@
       }
 
       #app {
-        width: 100vw;
-        height: 100vh;
-        height: 100dvh;
+        position: absolute;
+        inset: env(safe-area-inset-top) env(safe-area-inset-right)
+          env(safe-area-inset-bottom) env(safe-area-inset-left);
       }
 
       #app canvas {
@@ -50,9 +57,9 @@
         display: none;
         position: fixed;
         inset: 0;
-        background: #1a1a2e;
-        color: #ffcc00;
-        font-family: monospace;
+        background: #0a0a16;
+        color: #fff8ef;
+        font-family: "Pixelify Sans", monospace;
         font-size: 18px;
         z-index: 99999;
         flex-direction: column;
@@ -61,8 +68,16 @@
         text-align: center;
         padding: 20px;
       }
-      #rotate-warning .icon { font-size: 60px; margin-bottom: 20px; }
-      #rotate-warning .sub { font-size: 13px; color: #888; margin-top: 10px; }
+      #rotate-warning .icon {
+        width: 60px;
+        height: 110px;
+        margin-bottom: 30px;
+        border: 3px solid #ffcc00;
+        border-radius: 9px;
+        transform: rotate(90deg);
+        background: repeating-linear-gradient(#333355 0 1px, #1a1a2e 1px 5px);
+      }
+      #rotate-warning .sub { font-size: 14px; color: #b8b8cf; margin-top: 9px; }
 
       @media (orientation: portrait) and (pointer: coarse) {
         #rotate-warning { display: flex !important; }
@@ -72,9 +87,9 @@
   </head>
   <body>
     <div id="rotate-warning">
-      <div class="icon">📱↔️</div>
-      <div>Gira tu dispositivo</div>
-      <div class="sub">Este juego se juega en horizontal</div>
+      <div class="icon" aria-hidden="true"></div>
+      <div>Gira el móvil</div>
+      <div class="sub">El campo de batalla se juega en horizontal.</div>
     </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>

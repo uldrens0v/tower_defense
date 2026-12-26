@@ -1,441 +1,229 @@
 import Phaser from 'phaser';
-import { GAME_WIDTH, GAME_HEIGHT } from '../core/Constants';
-import type { CharacterData } from '../entities/characters/CharacterData';
-import type { CharacterInstance } from '../entities/characters/CharacterData';
-import { RARITY_CONFIG, type RarityTier } from '../systems/rng/RaritySystem';
+import { GAME_HEIGHT, GAME_WIDTH, IS_MOBILE } from '../core/Constants';
 import { eventBus } from '../core/EventBus';
+import type { BaseStats, CharacterData, CharacterInstance } from '../entities/characters/CharacterData';
+import { RARITY_CONFIG, type RarityTier } from '../systems/rng/RaritySystem';
+import { addRetroButton, drawBackdrop, drawFrame, retro } from './RetroUI';
+
+type SheetTab = 'Atributos' | 'Habilidades' | 'Equipo';
+type UltimateCharge = { charge: number; cooldown: number; active: boolean };
+
+const rarityOrder: RarityTier[] = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique'];
+const types = { ground: 'Tierra', aerial: 'Aéreo', support: 'Apoyo', commander: 'Comandante' };
+const attributes: [keyof BaseStats, string][] = [
+  ['hp', 'Vida'], ['attack', 'Ataque'], ['defense', 'Defensa'],
+  ['attackSpeed', 'Vel. de ataque'], ['range', 'Alcance'], ['moveSpeed', 'Movimiento'],
+];
 
 export class CollectionUI {
-  private scene: Phaser.Scene;
+  private readonly scene: Phaser.Scene;
   private container: Phaser.GameObjects.Container;
   private detailContainer: Phaser.GameObjects.Container | null = null;
-
-  private ultimateProgress: Map<string, number> = new Map();
-  private ownedInstances: Map<string, CharacterInstance> = new Map();
-  private ultimateCharges: Map<string, { charge: number; cooldown: number; active: boolean }> = new Map();
+  private ultimateProgress = new Map<string, number>();
+  private ownedInstances = new Map<string, CharacterInstance>();
+  private ultimateCharges = new Map<string, UltimateCharge>();
+  private readonly listWidth = IS_MOBILE ? 364 : 446;
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;
     this.container = scene.add.container(0, 0).setDepth(260).setVisible(false);
+    this.scene.input.keyboard?.on('keydown-ESC', this.closeIfVisible, this);
   }
 
   show(
-    allCharacters: CharacterData[],
-    ownedIds: Set<string>,
-    ultimateProgress: Map<string, number>,
-    ownedInstances?: Map<string, CharacterInstance>,
-    ultimateCharges?: Map<string, { charge: number; cooldown: number; active: boolean }>,
+    allCharacters: CharacterData[], ownedIds: Set<string>, ultimateProgress: Map<string, number>,
+    ownedInstances?: Map<string, CharacterInstance>, ultimateCharges?: Map<string, UltimateCharge>,
   ): void {
     this.container.removeAll(true);
-    if (this.detailContainer) {
-      this.detailContainer.destroy();
-      this.detailContainer = null;
-    }
-
+    this.detailContainer?.destroy();
+    this.detailContainer = null;
     this.ultimateProgress = ultimateProgress;
     this.ownedInstances = ownedInstances ?? new Map();
     this.ultimateCharges = ultimateCharges ?? new Map();
+    drawBackdrop(this.scene, this.container);
 
-    // Overlay
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x000000, 0.9);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.container.add(overlay);
+    const listX = 22;
+    const title = this.scene.add.text(listX, 15, 'Colección', {
+      fontSize: '28px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
+    });
+    const ownedCount = allCharacters.filter(char => ownedIds.has(char.id)).length;
+    const summary = this.scene.add.text(GAME_WIDTH - 22, 27, `${ownedCount}/${allCharacters.length} desbloqueados`, {
+      fontSize: '15px', color: retro.muted, fontFamily: retro.code,
+    }).setOrigin(1, 0);
+    this.container.add([title, summary]);
 
-    // Title
-    const title = this.scene.add.text(GAME_WIDTH / 2, 12, 'Colección de Personajes', {
-      fontSize: '20px', color: '#ffcc00', fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    this.container.add(title);
-
-    // Stats summary
-    const totalOwned = allCharacters.filter(c => ownedIds.has(c.id)).length;
-    const summary = this.scene.add.text(GAME_WIDTH / 2, 36, `${totalOwned} / ${allCharacters.length} personajes desbloqueados`, {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    this.container.add(summary);
-
-    // Sort by rarity
-    const rarityOrder: RarityTier[] = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique'];
-    const sorted = [...allCharacters].sort((a, b) =>
-      rarityOrder.indexOf(a.rarity) - rarityOrder.indexOf(b.rarity)
-    );
-
-    // Character list (left side, scrollable grid)
-    const listX = 20;
-    const listY = 58;
-    const cardW = 130;
-    const cardH = 50;
-    const cols = 3;
+    const sorted = [...allCharacters].sort((a, b) => rarityOrder.indexOf(a.rarity) - rarityOrder.indexOf(b.rarity));
     const gap = 6;
+    const columns = 3;
+    const cardW = (this.listWidth - gap * (columns - 1)) / columns;
+    const cardH = Math.min(51, Math.floor((GAME_HEIGHT - 129) / Math.ceil(sorted.length / columns)) - gap);
 
-    sorted.forEach((char, i) => {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const x = listX + col * (cardW + gap);
-      const y = listY + row * (cardH + gap);
+    sorted.forEach((char, index) => {
       const owned = ownedIds.has(char.id);
-      const config = RARITY_CONFIG[char.rarity];
+      const rarity = RARITY_CONFIG[char.rarity];
+      const x = listX + index % columns * (cardW + gap);
+      const y = 63 + Math.floor(index / columns) * (cardH + gap);
+      const frame = this.scene.add.graphics();
+      const paint = (active: boolean) => {
+        frame.clear();
+        drawFrame(frame, x, y, cardW, cardH, owned ? rarity.color : retro.line, active ? retro.hover : retro.panel);
+      };
+      paint(false);
+      this.container.add(frame);
+      const spriteKey = this.scene.textures.exists(char.id) ? char.id : 'character-placeholder';
+      const portrait = this.scene.add.sprite(x + 16, y + cardH / 2, spriteKey).setScale(0.65).setAlpha(owned ? 1 : 0.25);
+      const name = this.scene.add.text(x + 32, y + 9, owned ? char.name : 'Sin descubrir', {
+        fontSize: IS_MOBILE ? '11px' : '13px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
+      });
+      if (name.width > cardW - 35) name.setFontSize(Math.max(9, Math.floor(Number.parseFloat(String(name.style.fontSize)) * (cardW - 35) / name.width)));
+      const meta = this.scene.add.text(x + 32, y + cardH - 16, rarity.label, {
+        fontSize: '10px', color: retro.muted, fontFamily: retro.code,
+      });
+      this.container.add([portrait, name, meta]);
 
-      // Card bg
-      const g = this.scene.add.graphics();
-      g.fillStyle(owned ? 0x1a1a3a : 0x111111, 0.95);
-      g.fillRect(x, y, cardW, cardH);
-      g.lineStyle(2, owned ? config.color : 0x333333);
-      g.strokeRect(x, y, cardW, cardH);
-      this.container.add(g);
-
-      // Rarity indicator bar at top
-      const rarBar = this.scene.add.graphics();
-      rarBar.fillStyle(config.color, owned ? 0.8 : 0.2);
-      rarBar.fillRect(x + 2, y + 2, cardW - 4, 3);
-      this.container.add(rarBar);
-
-      // Name
-      const name = this.scene.add.text(x + cardW / 2, y + 16, owned ? char.name : '???', {
-        fontSize: '13px',
-        color: owned ? '#ffffff' : '#555555',
-        fontFamily: 'monospace',
-      }).setOrigin(0.5, 0);
-      this.container.add(name);
-
-      // Rarity + type
-      const typeLabels: Record<string, string> = { ground: 'Tierra', aerial: 'Aéreo', support: 'Soporte', commander: 'Comandante' };
-      const subLabel = this.scene.add.text(x + cardW / 2, y + 30, owned ? `${config.label} · ${typeLabels[char.type] ?? char.type}` : config.label, {
-        fontSize: '8px', color: config.colorHex, fontFamily: 'monospace',
-      }).setOrigin(0.5, 0);
-      this.container.add(subLabel);
-
-      // Click to show detail
-      if (owned) {
-        const hitArea = this.scene.add.rectangle(x + cardW / 2, y + cardH / 2, cardW, cardH)
-          .setInteractive().setAlpha(0.01);
-        hitArea.on('pointerdown', () => this.showDetail(char));
-        hitArea.on('pointerover', () => {
-          g.clear();
-          g.fillStyle(0x2a2a5a, 0.95);
-          g.fillRect(x, y, cardW, cardH);
-          g.lineStyle(2, 0xffffff);
-          g.strokeRect(x, y, cardW, cardH);
-        });
-        hitArea.on('pointerout', () => {
-          g.clear();
-          g.fillStyle(0x1a1a3a, 0.95);
-          g.fillRect(x, y, cardW, cardH);
-          g.lineStyle(2, config.color);
-          g.strokeRect(x, y, cardW, cardH);
-        });
-        this.container.add(hitArea);
-      }
+      if (!owned) return;
+      const hit = this.scene.add.rectangle(x + cardW / 2, y + cardH / 2, cardW, cardH)
+        .setAlpha(0.01).setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => this.showDetail(char));
+      hit.on('pointerover', () => paint(true));
+      hit.on('pointerout', () => paint(false));
+      this.container.add(hit);
     });
 
-    // Close button
-    const closeBtn = this.scene.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 25, '[ ESC / Cerrar ]', {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
-      backgroundColor: '#222222', padding: { x: 15, y: 6 },
-    }).setOrigin(0.5).setInteractive();
-    closeBtn.on('pointerdown', () => this.hide());
-    this.container.add(closeBtn);
-
-    // Hint text
-    const hint = this.scene.add.text(640, 300, 'Selecciona un personaje\npara ver sus detalles', {
-      fontSize: '14px', color: '#555555', fontFamily: 'monospace', align: 'center',
-    }).setOrigin(0.5);
-    this.container.add(hint);
-
-    // ESC to close
-    this.scene.input.keyboard?.once('keydown-ESC', () => {
-      if (this.container.visible) this.hide();
-    });
-
+    addRetroButton(this.scene, this.container, GAME_WIDTH / 2, GAME_HEIGHT - 30, 180, 'Volver', () => this.hide());
     this.container.setVisible(true);
+
+    const first = sorted.find(char => ownedIds.has(char.id));
+    if (first) this.showDetail(first);
   }
 
-  private showDetail(char: CharacterData): void {
-    if (this.detailContainer) {
-      this.detailContainer.destroy();
-    }
+  private showDetail(char: CharacterData, tab: SheetTab = 'Atributos'): void {
+    this.detailContainer?.destroy();
+    const sheet = this.scene.add.container(0, 0).setDepth(261);
+    this.detailContainer = sheet;
 
-    this.detailContainer = this.scene.add.container(0, 0).setDepth(261);
-
-    const panelX = 440;
-    const panelY = 55;
-    const panelW = 560;
-    const panelH = 470;
-    const config = RARITY_CONFIG[char.rarity];
-
-    const dc = this.detailContainer;
-
-    // Panel background
-    const bg = this.scene.add.graphics();
-    bg.fillStyle(0x12122a, 0.98);
-    bg.fillRect(panelX, panelY, panelW, panelH);
-    bg.lineStyle(2, config.color);
-    bg.strokeRect(panelX, panelY, panelW, panelH);
-    dc.add(bg);
-
-    // Rarity bar top
-    const topBar = this.scene.add.graphics();
-    topBar.fillStyle(config.color, 0.6);
-    topBar.fillRect(panelX, panelY, panelW, 4);
-    dc.add(topBar);
-    const cx = panelX + panelW / 2;
-    let ty = panelY + 14;
-
-    // Character sprite
-    const spriteKey = this.scene.textures.exists(char.id) ? char.id : `troop_${char.type}`;
-    const charSprite = this.scene.add.sprite(cx, ty + 20, spriteKey).setScale(1.5).setDepth(262);
-    dc.add(charSprite);
-    ty += 46;
-
-    // Name
-    const nameText = this.scene.add.text(cx, ty, char.name, {
-      fontSize: '18px', color: config.colorHex, fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    dc.add(nameText);
-    ty += 22;
-
-    // Rarity + type
-    const typeLabels: Record<string, string> = { ground: 'Tierra', aerial: 'Aéreo', support: 'Soporte', commander: 'Comandante' };
-    const subText = this.scene.add.text(cx, ty, `${config.label} · ${typeLabels[char.type] ?? char.type}`, {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    dc.add(subText);
-    ty += 20;
-
-    // Get instance for level info
+    const x = this.listWidth + 36;
+    const width = GAME_WIDTH - x - 22;
+    const rarity = RARITY_CONFIG[char.rarity];
     const instance = this.ownedInstances.get(char.id);
+    const frame = this.scene.add.graphics();
+    drawFrame(frame, x, 63, width, GAME_HEIGHT - 121, rarity.color);
+    sheet.add(frame);
 
-    // Level & XP
+    const spriteKey = this.scene.textures.exists(char.id) ? char.id : 'character-placeholder';
+    sheet.add(this.scene.add.sprite(x + 39, 101, spriteKey).setScale(1.6));
+    this.addLine(sheet, x + 72, 81, char.name, '22px', retro.ink, width - 94);
+    this.addLine(sheet, x + 72, 111, `${rarity.label} / ${types[char.type]} / ×${rarity.statMultiplier}`, '13px', retro.muted);
+
+    const tabs: SheetTab[] = ['Atributos', 'Habilidades', 'Equipo'];
+    const tabWidth = Math.min(134, (width - 52) / tabs.length);
+    tabs.forEach((choice, index) => {
+      addRetroButton(this.scene, sheet, x + 20 + tabWidth / 2 + index * (tabWidth + 6), 155, tabWidth, choice,
+        () => this.showDetail(char, choice), choice === tab);
+    });
+
+    const left = x + 20;
+    const area = width - 40;
+    switch (tab) {
+      case 'Atributos':
+        this.drawAttributes(sheet, left, area, char, instance);
+        break;
+      case 'Habilidades':
+        this.drawSkills(sheet, left, area, char);
+        break;
+      case 'Equipo':
+        this.drawEquipment(sheet, left, area, char, instance);
+        break;
+    }
+  }
+
+  private drawAttributes(
+    sheet: Phaser.GameObjects.Container, x: number, width: number, char: CharacterData, instance?: CharacterInstance,
+  ): void {
+    const stats = instance?.getFinalStats() ?? char.baseStats;
     if (instance) {
-      const lvlText = `Nivel ${instance.level} / ${char.maxLevel}`;
-      const xpText = instance.level < char.maxLevel
-        ? `XP: ${instance.currentXP} / ${instance.xpToNextLevel()}`
-        : 'Nivel Máximo';
-      const levelLine = this.scene.add.text(cx, ty, `${lvlText}  ·  ${xpText}`, {
-        fontSize: '14px', color: '#88cc88', fontFamily: 'monospace',
-      }).setOrigin(0.5, 0);
-      dc.add(levelLine);
-      ty += 16;
-
-      // XP bar
-      if (instance.level < char.maxLevel) {
-        const barW = 200;
-        const barH = 6;
-        const barX = cx - barW / 2;
-        const xpPct = instance.currentXP / instance.xpToNextLevel();
-        const xpBar = this.scene.add.graphics();
-        xpBar.fillStyle(0x333333);
-        xpBar.fillRect(barX, ty, barW, barH);
-        xpBar.fillStyle(0x44cc44);
-        xpBar.fillRect(barX, ty, barW * xpPct, barH);
-        dc.add(xpBar);
-        ty += 14;
-      }
+      const xp = instance.level < char.maxLevel ? `  /  XP ${instance.currentXP} de ${instance.xpToNextLevel()}` : '';
+      this.addLine(sheet, x, 194, `Nivel ${instance.level} de ${char.maxLevel}${xp}`, '15px', '#88ee77');
     }
-
-    ty += 6;
-
-    // ── Stats ──
-    const statsTitle = this.scene.add.text(panelX + 20, ty, '── Estadísticas Base ──', {
-      fontSize: '14px', color: '#ffcc00', fontFamily: 'monospace',
+    const panels = this.scene.add.graphics();
+    const tile = (width - 16) / 3;
+    sheet.add(panels);
+    attributes.forEach(([key, label], index) => {
+      const columnX = x + index % 3 * (tile + 8);
+      const y = 228 + Math.floor(index / 3) * 74;
+      drawFrame(panels, columnX, y, tile, 65);
+      this.addLine(sheet, columnX + 10, y + 6, label, '13px', retro.muted);
+      this.addLine(sheet, columnX + 10, y + 23, stats[key].toLocaleString('es-ES'), '22px', retro.ink);
+      this.addLine(sheet, columnX + 10, y + 47, `+${char.statGrowthPerLevel[key]} por nivel`, '10px', '#88ee77');
     });
-    dc.add(statsTitle);
-    ty += 18;
+  }
 
-    const stats = instance ? instance.getFinalStats() : char.baseStats;
-    const statsLabel = instance ? '(con nivel y equipo)' : '(base)';
-
-    const statRows: [string, string, keyof typeof stats][] = [
-      ['❤', 'HP', 'hp'],
-      ['🗡', 'Ataque', 'attack'],
-      ['🛡', 'Defensa', 'defense'],
-      ['⚡', 'Vel.Atq', 'attackSpeed'],
-      ['◎', 'Rango', 'range'],
-      ['👢', 'Vel.Mov', 'moveSpeed'],
-    ];
-
-    // Two columns of stats
-    const col1X = panelX + 30;
-    const col2X = panelX + panelW / 2 + 10;
-
-    const labelInfo = this.scene.add.text(panelX + panelW - 20, ty - 2, statsLabel, {
-      fontSize: '8px', color: '#666666', fontFamily: 'monospace',
-    }).setOrigin(1, 0);
-    dc.add(labelInfo);
-
-    statRows.forEach(([icon, label, key], i) => {
-      const sx = i < 3 ? col1X : col2X;
-      const sy = ty + (i % 3) * 18;
-      const val = typeof stats[key] === 'number'
-        ? (Number.isInteger(stats[key]) ? stats[key].toString() : (stats[key] as number).toFixed(2))
-        : String(stats[key]);
-
-      const iconText = this.scene.add.text(sx, sy, icon, {
-        fontSize: '14px', fontFamily: 'monospace',
-      });
-      dc.add(iconText);
-      const statLine = this.scene.add.text(sx + 18, sy, `${label}: ${val}`, {
-        fontSize: '14px', color: '#cccccc', fontFamily: 'monospace',
-      });
-      dc.add(statLine);
-    });
-    ty += 3 * 18 + 10;
-
-    // ── Growth per level ──
-    const growthTitle = this.scene.add.text(panelX + 20, ty, '── Crecimiento por Nivel ──', {
-      fontSize: '14px', color: '#88aaff', fontFamily: 'monospace',
-    });
-    dc.add(growthTitle);
-    ty += 18;
-
-    const growth = char.statGrowthPerLevel;
-    const growthStr = [
-      `HP +${growth.hp}`,
-      `ATK +${growth.attack}`,
-      `DEF +${growth.defense}`,
-      `VelAtk +${growth.attackSpeed}`,
-      `Rango +${growth.range}`,
-      `Vel +${growth.moveSpeed}`,
-    ].join('  ·  ');
-
-    const growthLine = this.scene.add.text(panelX + 30, ty, growthStr, {
-      fontSize: '12px', color: '#8888aa', fontFamily: 'monospace',
-      wordWrap: { width: panelW - 60 },
-    });
-    dc.add(growthLine);
-    ty += 24;
-
-    // ── Passive Skill ──
+  private drawSkills(sheet: Phaser.GameObjects.Container, x: number, width: number, char: CharacterData): void {
+    let y = 197;
     if (char.passiveSkill) {
-      const passiveTitle = this.scene.add.text(panelX + 20, ty, '── Habilidad Pasiva ──', {
-        fontSize: '14px', color: '#44ffaa', fontFamily: 'monospace',
-      });
-      dc.add(passiveTitle);
-      ty += 18;
-
-      const passiveLine = this.scene.add.text(panelX + 30, ty, `${char.passiveSkill.name}: ${char.passiveSkill.description}`, {
-        fontSize: '13px', color: '#aaddcc', fontFamily: 'monospace',
-        wordWrap: { width: panelW - 60 },
-      });
-      dc.add(passiveLine);
-      ty += 24;
+      this.addLine(sheet, x, y, `Pasiva / ${char.passiveSkill.name}`, '16px', '#88ee77', width);
+      const description = this.addLine(sheet, x, y + 25, char.passiveSkill.description, '14px', retro.ink, width);
+      y = description.y + description.height + 16;
     }
-
-    // ── Ultimate Skill ──
     if (char.ultimateSkill) {
-      const ultTitle = this.scene.add.text(panelX + 20, ty, '── Habilidad Definitiva ──', {
-        fontSize: '14px', color: '#ff8844', fontFamily: 'monospace',
-      });
-      dc.add(ultTitle);
-      ty += 18;
-
       const ult = char.ultimateSkill;
-      const ultInfo = [
-        `${ult.name}: ${ult.description}`,
-        `Daño: ${ult.damage}  ·  Radio: ${ult.aoeRadius}  ·  CD: ${ult.cooldown}s  ·  Nivel mín: ${ult.minLevel}`,
-      ].join('\n');
+      const title = this.addLine(sheet, x, y, `Definitiva / ${ult.name}`, '16px', '#ffcc00', width);
+      const desc = this.addLine(sheet, x, title.y + title.height + 5, ult.description, '14px', retro.ink, width);
+      const details = this.addLine(sheet, x, desc.y + desc.height + 8,
+        `Daño ${ult.damage} / Radio ${ult.aoeRadius} / ${ult.cooldown}s / Nivel ${ult.minLevel}`, '13px', retro.muted, width);
+      const charge = this.ultimateCharges.get(char.id);
+      if (charge) {
+        this.addLine(sheet, x, details.y + details.height + 10, charge.active ? 'Definitiva activa'
+          : `Carga ${Math.floor(charge.charge)} de ${charge.cooldown}s`, '14px', '#88ee77', width);
+      }
+    }
+    if (!char.passiveSkill && !char.ultimateSkill) {
+      this.addLine(sheet, x, y, 'Este personaje solo usa su ataque básico.', '15px', retro.muted, width);
+    }
+  }
 
-      const ultLine = this.scene.add.text(panelX + 30, ty, ultInfo, {
-        fontSize: '13px', color: '#ddaa88', fontFamily: 'monospace',
-        wordWrap: { width: panelW - 60 },
-      });
-      dc.add(ultLine);
-      ty += 36;
-
-      // Ultimate progress bar (equipment)
+  private drawEquipment(
+    sheet: Phaser.GameObjects.Container, x: number, width: number, char: CharacterData, instance?: CharacterInstance,
+  ): void {
+    let y = 197;
+    if (char.requiredEquipment.length) {
       const progress = this.ultimateProgress.get(char.id) ?? 0;
-      if (char.requiredEquipment.length > 0) {
-        const reqLabel = this.scene.add.text(panelX + 30, ty, `Equipo requerido: ${char.requiredEquipment.length} piezas (${Math.floor(progress * 100)}%)`, {
-          fontSize: '12px', color: '#aa8866', fontFamily: 'monospace',
-        });
-        dc.add(reqLabel);
-        ty += 14;
-
-        const barW = panelW - 80;
-        const progressBar = this.scene.add.graphics();
-        progressBar.fillStyle(0x333333);
-        progressBar.fillRect(panelX + 30, ty, barW, 8);
-        progressBar.fillStyle(progress >= 1 ? 0x44ff44 : 0xff8800);
-        progressBar.fillRect(panelX + 30, ty, barW * progress, 8);
-        progressBar.lineStyle(1, 0x555555);
-        progressBar.strokeRect(panelX + 30, ty, barW, 8);
-        dc.add(progressBar);
-        ty += 16;
-      }
-
-      // Real-time ultimate charge bar (shown if troop is deployed)
-      const chargeInfo = this.ultimateCharges.get(char.id);
-      if (chargeInfo) {
-        const chargePct = Math.min(1, chargeInfo.charge / chargeInfo.cooldown);
-        const chargeSeconds = Math.floor(chargeInfo.charge);
-        const chargeLabel = chargeInfo.active
-          ? '⚡ HABILIDAD ACTIVA'
-          : chargePct >= 1
-            ? `⚡ ¡LISTA! (${chargeInfo.cooldown}s / ${chargeInfo.cooldown}s)`
-            : `⚡ Carga: ${chargeSeconds}s / ${chargeInfo.cooldown}s`;
-        const chargeColor = chargeInfo.active ? '#ffdd00' : chargePct >= 1 ? '#ff8800' : '#4488ff';
-
-        const chargeLabelText = this.scene.add.text(panelX + 30, ty, chargeLabel, {
-          fontSize: '12px', color: chargeColor, fontFamily: 'monospace',
-        });
-        dc.add(chargeLabelText);
-        ty += 14;
-
-        const barW = panelW - 80;
-        const chargeBar = this.scene.add.graphics();
-        chargeBar.fillStyle(0x222244);
-        chargeBar.fillRect(panelX + 30, ty, barW, 8);
-        const barColor = chargeInfo.active ? 0xffdd00 : chargePct >= 1 ? 0xff8800 : 0x4488ff;
-        chargeBar.fillStyle(barColor);
-        chargeBar.fillRect(panelX + 30, ty, barW * chargePct, 8);
-        chargeBar.lineStyle(1, 0x555577);
-        chargeBar.strokeRect(panelX + 30, ty, barW, 8);
-        dc.add(chargeBar);
-        ty += 16;
-      }
+      const needed = this.addLine(sheet, x, y, `Equipo para la definitiva: ${Math.floor(progress * 100)} %`, '16px', '#ffcc00', width);
+      const required = this.addLine(sheet, x, needed.y + needed.height + 5, char.requiredEquipment.join(' / '), '13px', retro.muted, width);
+      y = required.y + required.height + 16;
     }
+    const equipment = instance?.equipment ?? [];
+    const detail = equipment.length
+      ? equipment.map(item => `${item.itemId} / ${item.buffActive ? 'Activo' : 'Inactivo'}`).join('\n')
+      : 'Sin objetos equipados';
+    this.addLine(sheet, x, y, detail, '14px', retro.ink, width);
+  }
 
-    // ── Equipment ──
-    if (instance && instance.equipment.length > 0) {
-      const eqTitle = this.scene.add.text(panelX + 20, ty, '── Equipo Actual ──', {
-        fontSize: '14px', color: '#ccaa44', fontFamily: 'monospace',
-      });
-      dc.add(eqTitle);
-      ty += 18;
+  private addLine(
+    parent: Phaser.GameObjects.Container, x: number, y: number, value: string, size: string,
+    color: string, width?: number,
+  ): Phaser.GameObjects.Text {
+    const line = this.scene.add.text(x, y, value, {
+      fontSize: size, color, fontFamily: retro.ui, wordWrap: width ? { width } : undefined,
+    });
+    parent.add(line);
+    return line;
+  }
 
-      for (const eq of instance.equipment) {
-        const icon = eq.buffActive ? '✦' : '○';
-        const color = eq.buffActive ? '#ffdd44' : '#666666';
-        const eqLine = this.scene.add.text(panelX + 30, ty, `${icon} ${eq.itemId} ${eq.buffActive ? '(activo)' : '(inactivo)'}`, {
-          fontSize: '13px', color, fontFamily: 'monospace',
-        });
-        dc.add(eqLine);
-        ty += 14;
-      }
-    }
-
-    // Multiplier info
-    ty = panelY + panelH - 22;
-    const multText = this.scene.add.text(cx, ty, `Multiplicador de rareza: x${config.statMultiplier.toFixed(1)}`, {
-      fontSize: '12px', color: '#666666', fontFamily: 'monospace',
-    }).setOrigin(0.5, 0);
-    dc.add(multText);
+  private closeIfVisible(): void {
+    if (this.container.visible) this.hide();
   }
 
   hide(): void {
     this.container.setVisible(false);
-    if (this.detailContainer) {
-      this.detailContainer.destroy();
-      this.detailContainer = null;
-    }
+    this.detailContainer?.destroy();
+    this.detailContainer = null;
     eventBus.emit('collection:closed');
   }
 
   destroy(): void {
+    this.scene.input.keyboard?.off('keydown-ESC', this.closeIfVisible, this);
     this.container.destroy();
-    if (this.detailContainer) {
-      this.detailContainer.destroy();
-    }
+    this.detailContainer?.destroy();
   }
 }

@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { eventBus } from '../core/EventBus';
-import { TILE_SIZE, GAME_WIDTH, GAME_HEIGHT, MAP_OFFSET_X, MAP_OFFSET_Y, MAP_HEIGHT, BOTTOM_BAR_Y, IS_MOBILE } from '../core/Constants';
+import { TILE_SIZE, GAME_WIDTH, GAME_HEIGHT, MAP_OFFSET_X, MAP_OFFSET_Y, MAP_WIDTH, MAP_HEIGHT, BOTTOM_BAR_Y, IS_MOBILE, HUD_WAVE_X, HUD_CAMERA_X, HUD_AUTO_X, HUD_MENU_X, PIXEL_FONT } from '../core/Constants';
+import { MULTIPLAYER_ENABLED } from '../core/Features';
 import { GridMap, TileType } from '../core/GridMap';
 import type { LevelData } from '../core/GridMap';
 import { SaveSystem } from '../core/SaveSystem';
@@ -18,6 +19,7 @@ import type { ItemData } from '../systems/dungeon/EquipmentSystem';
 import { CommanderSystem } from '../systems/commander/CommanderSystem';
 import { ProgressionSystem } from '../systems/progression/ProgressionSystem';
 import { HUD } from '../ui/HUD';
+import { addRetroButton, drawBackdrop, drawFrame, retro } from '../ui/RetroUI';
 import { TroopSidePanel } from '../ui/TroopSidePanel';
 import { MenuPanel } from '../ui/MenuPanel';
 import { DungeonUI } from '../ui/DungeonUI';
@@ -27,7 +29,10 @@ import { TargetType } from '../entities/towers/TowerEntity';
 import { SoundFX } from '../core/SoundFX';
 import { MathChallenge, TypingChallenge, MemoryChallenge } from '../ui/DungeonChallenges';
 import { TroopSystem } from '../systems/combat/TroopSystem';
-import { TutorialPanel } from '../ui/TutorialPanel';
+import { Renderer3D } from '../render3d/Renderer3D';
+import type { CameraMode, FpvTarget, RangeInfo } from '../render3d/Renderer3D';
+import { OnlineClient } from '../online/OnlineClient';
+import type { OnlineAction, OnlineRole, OnlineStatus } from '../online/OnlineClient';
 
 import levelsData from '../data/levels.json';
 import charactersData from '../data/characters.json';
@@ -35,6 +40,9 @@ import enemiesData from '../data/enemies.json';
 import itemsData from '../data/items.json';
 
 type GameState = 'preparing' | 'playing' | 'between_waves' | 'dungeon' | 'game_over' | 'victory';
+
+const TOWER_BUTTON_WIDTH = IS_MOBILE ? 96 : 108;
+const TOWER_BUTTON_HEIGHT = IS_MOBILE ? 40 : 34;
 
 const AVAILABLE_TOWERS: TowerData[] = [
   { id: 'tower_arrow', name: 'Torre de Flechas', targetType: TargetType.GROUND, damage: 25, attackSpeed: 1.4, range: 4, cost: 50, projectileSpeed: 22, aoeRadius: 0, description: 'Daño rápido a terrestres' },
@@ -62,7 +70,7 @@ export class GameScene extends Phaser.Scene {
   private tileSprites: Phaser.GameObjects.Sprite[] = [];
 
   // Game state
-  private gameState: GameState = 'playing';
+  private gameState: GameState = 'preparing';
   private currentLevelIndex = 0;
   private currentWaveIndex = 0;
   private gold = 1000;
@@ -92,7 +100,13 @@ export class GameScene extends Phaser.Scene {
   private collectionUI!: CollectionUI;
   private towerButtons: Phaser.GameObjects.Container[] = [];
   private bottomBarContainers: Phaser.GameObjects.Container[] = []; // all bottom bar UI
+  private troopButtonContainer: Phaser.GameObjects.Container | null = null;
+  private rangeButtonContainer: Phaser.GameObjects.Container | null = null;
+  private speedButtonContainer: Phaser.GameObjects.Container | null = null;
   private menuBtn: Phaser.GameObjects.Text | null = null;
+  private cameraBtn: Phaser.GameObjects.Text | null = null;
+  private flightControls: Phaser.GameObjects.Container | null = null;
+  private flightTouch: { id: number; x: number; y: number; dragged: boolean } | null = null;
   private enemyHPBars: Map<string, Phaser.GameObjects.Graphics> = new Map();
   private enemyHPTexts: Map<string, Phaser.GameObjects.Text> = new Map();
 
@@ -132,6 +146,10 @@ export class GameScene extends Phaser.Scene {
   private currentMusicKey: string | null = null;
   private themeMusic: ThemeMusic = new ThemeMusic();
 
+  // 3D renderer
+  private renderer3d!: Renderer3D;
+  private fpvCandidate: FpvTarget | null = null;
+
   // Troop system
   private troopSystem!: TroopSystem;
   private selectedCharacterId: string | null = null;
@@ -143,6 +161,17 @@ export class GameScene extends Phaser.Scene {
   private troopTooltipTimer: Phaser.Time.TimerEvent | null = null;
   private towerTooltip: Phaser.GameObjects.Container | null = null;
   private towerTooltipTimer: Phaser.Time.TimerEvent | null = null;
+  private onlineClient: OnlineClient | null = null;
+  private onlineRole: OnlineRole | null = null;
+  private onlineStarted = false;
+  private onlineOverlay: Phaser.GameObjects.Container | null = null;
+  private onlineStatusText: Phaser.GameObjects.Text | null = null;
+  private onlineIpInput: HTMLInputElement | null = null;
+  private enemyDropdownContainer: Phaser.GameObjects.Container | null = null;
+  private enemyDropdownPage = 0;
+  private enemySpawnBtn: Phaser.GameObjects.Container | null = null;
+  private enemySidePanel: Phaser.GameObjects.Container | null = null;
+  private enemySidePanelElapsed = 0;
 
   // Troop projectile sprites
   private troopProjSprites: Map<string, Phaser.GameObjects.Sprite> = new Map();
@@ -212,44 +241,66 @@ export class GameScene extends Phaser.Scene {
     try {
       if (IS_MOBILE) this.setupOrientationWarning();
       this.initSystems();
+      this.renderer3d = new Renderer3D(this, {
+        canToggle: () => this.canUseCameraControls(),
+        onModeChanged: (mode) => this.onCameraModeChanged(mode),
+      });
       this.drawExteriorBars();
       this.loadLevel(this.currentLevelIndex);
       this.createUI();
+      this.setWallHealth(this.wallHP);
       this.setupInput();
+      this.setup3DPointerHandlers();
       this.setupEventListeners();
 
-      // Show tutorial before starting the game
-      this.tutorialActive = true;
-      new TutorialPanel(this, () => {
-        this.tutorialActive = false;
+      this.tutorialActive = MULTIPLAYER_ENABLED;
+      if (MULTIPLAYER_ENABLED) {
+        this.showOnlineRoleMenu();
+      } else {
         this.enterPreparationPhase(0);
         eventBus.emit('game:ready');
-      });
+      }
 
       // Keyboard shortcuts
       this.input.keyboard?.on('keydown-SPACE', () => {
-        if (this.gamePaused || this.menuPanel.isVisible() || this.inSubmenu) return;
+        if (this.gamePaused || this.menuPanel.isVisible() || this.inSubmenu || this.tutorialActive || this.renderer3d.isFreeCamera()) return;
         if (this.gameState === 'preparing') {
           this.playSfx('sfx_click');
           this.startWave(this.currentWaveIndex);
         }
       });
       this.input.keyboard?.on('keydown-A', () => {
-        if (this.gamePaused || this.inSubmenu) return;
+        if (this.onlineRole === 'attacker') return;
+        if (this.gamePaused || this.inSubmenu || this.renderer3d.isFreeCamera()) return;
         this.autoplay = !this.autoplay;
         this.playSfx('sfx_click');
         this.updateAutoplayBtn();
       });
       this.input.keyboard?.on('keydown-S', () => {
-        if (this.gamePaused || this.inSubmenu) return;
+        if (this.onlineRole === 'attacker') return;
+        if (this.gamePaused || this.inSubmenu || this.renderer3d.isFreeCamera()) return;
         this.playSfx('sfx_click');
-        this.speedMultiplier = this.speedMultiplier === 1 ? 3 : 1;
-        this.updateSpeedBtnVisual();
+        this.setSpeedMultiplier(this.speedMultiplier === 1 ? 3 : 1, true);
+      });
+      this.input.keyboard?.on('keydown-C', () => {
+        if (!this.canUseCameraControls()) return;
+        if (this.renderer3d.isFpv()) {
+          this.renderer3d.exitToAerial();
+          return;
+        }
+        if (this.fpvCandidate) {
+          this.renderer3d.enterFpv(this.fpvCandidate);
+          this.fpvCandidate = null;
+          return;
+        }
+        this.renderer3d.toggleCamera();
       });
       // Number keys 1-4 select towers
+      const numberKeyNames = ['ONE', 'TWO', 'THREE', 'FOUR'];
       for (let i = 0; i < 4; i++) {
-        this.input.keyboard?.on(`keydown-${i + 1}`, () => {
+        this.input.keyboard?.on(`keydown-${numberKeyNames[i]}`, () => {
           if (this.gamePaused || this.menuPanel.isVisible() || this.inSubmenu) return;
+          if (this.onlineRole === 'attacker') return;
           this.playSfx('sfx_click');
           this.selectedTowerIndex = this.selectedTowerIndex === i ? -1 : i;
           this.selectedCharacterId = null;
@@ -261,6 +312,217 @@ export class GameScene extends Phaser.Scene {
       console.log('[TD] GameScene create() completed successfully. State:', this.gameState);
     } catch (e) {
       console.error('[TD] Error in create():', e);
+    }
+  }
+
+  private showOnlineRoleMenu(): void {
+    this.destroyOnlineIpInput();
+    this.onlineOverlay?.destroy();
+
+    const cont = this.add.container(0, 0).setDepth(500);
+    const bg = this.add.graphics();
+    bg.fillStyle(0x05050d, 0.94);
+    bg.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    cont.add(bg);
+
+    const panelW = 560;
+    const panelH = 360;
+    const panelX = GAME_WIDTH / 2 - panelW / 2;
+    const panelY = GAME_HEIGHT / 2 - panelH / 2;
+    const panel = this.add.graphics();
+    panel.fillStyle(0x161628, 0.98);
+    panel.fillRect(panelX, panelY, panelW, panelH);
+    panel.lineStyle(2, 0x44aa44);
+    panel.strokeRect(panelX, panelY, panelW, panelH);
+    cont.add(panel);
+
+    const title = this.add.text(GAME_WIDTH / 2, panelY + 28, 'MODO ONLINE', {
+      fontSize: '26px', color: '#ffffff', fontFamily: PIXEL_FONT, fontStyle: 'bold',
+    }).setOrigin(0.5, 0);
+    cont.add(title);
+
+    const subtitle = this.add.text(GAME_WIDTH / 2, panelY + 72, 'Elige tu rol para esta prueba', {
+      fontSize: '14px', color: '#aaaacc', fontFamily: PIXEL_FONT,
+    }).setOrigin(0.5, 0);
+    cont.add(subtitle);
+
+    this.createOnlineButton(cont, GAME_WIDTH / 2 - 145, panelY + 132, 220, 62, 'DEFENSOR', '#2a5a2a', () => {
+      this.connectOnline('defender');
+    });
+    this.createOnlineButton(cont, GAME_WIDTH / 2 + 145, panelY + 132, 220, 62, 'ATACANTE', '#5a2a2a', () => {
+      this.showAttackerConnectForm(cont, panelX, panelY, panelW);
+    });
+
+    this.onlineStatusText = this.add.text(GAME_WIDTH / 2, panelY + 238, '', {
+      fontSize: '14px', color: '#dddddd', fontFamily: PIXEL_FONT, align: 'center',
+      wordWrap: { width: panelW - 60 },
+    }).setOrigin(0.5, 0);
+    cont.add(this.onlineStatusText);
+
+    this.onlineOverlay = cont;
+  }
+
+  private createOnlineButton(
+    parent: Phaser.GameObjects.Container,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    label: string,
+    color: string,
+    onClick: () => void,
+  ): void {
+    const cont = this.add.container(x, y);
+    const bg = this.add.graphics();
+    bg.fillStyle(Phaser.Display.Color.HexStringToColor(color).color, 0.95);
+    bg.fillRect(-w / 2, 0, w, h);
+    bg.lineStyle(2, 0x88cc88);
+    bg.strokeRect(-w / 2, 0, w, h);
+    cont.add(bg);
+
+    const text = this.add.text(0, h / 2, label, {
+      fontSize: '20px', color: '#ffffff', fontFamily: PIXEL_FONT, fontStyle: 'bold',
+    }).setOrigin(0.5);
+    cont.add(text);
+
+    const hit = this.add.rectangle(0, h / 2, w, h).setInteractive().setAlpha(0.01);
+    hit.on('pointerover', () => text.setStroke('#ffff44', 2));
+    hit.on('pointerout', () => text.setStroke('', 0));
+    hit.on('pointerdown', onClick);
+    cont.add(hit);
+    parent.add(cont);
+  }
+
+  private showAttackerConnectForm(parent: Phaser.GameObjects.Container, _panelX: number, panelY: number, panelW: number): void {
+    this.destroyOnlineIpInput();
+    this.setOnlineStatus('Introduce la IP del defensor');
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Ej: 192.168.1.34 o 127.0.0.1';
+    input.value = window.location.hostname || '127.0.0.1';
+    input.addEventListener('focus', () => input.select());
+    input.style.position = 'fixed';
+    input.style.left = '50%';
+    input.style.top = '50%';
+    input.style.transform = 'translate(-50%, 88px)';
+    input.style.width = `${Math.min(360, panelW - 120)}px`;
+    input.style.padding = '12px 14px';
+    input.style.background = '#0d0d1a';
+    input.style.border = '2px solid #aa4444';
+    input.style.color = '#ffffff';
+    input.style.fontFamily = 'monospace';
+    input.style.fontSize = '16px';
+    input.style.zIndex = '10000';
+    input.style.outline = 'none';
+    document.body.appendChild(input);
+    input.focus();
+    input.select();
+    this.onlineIpInput = input;
+
+    const connectY = panelY + 286;
+    this.createOnlineButton(parent, GAME_WIDTH / 2, connectY, 220, 44, 'CONECTAR', '#5a2a2a', () => {
+      this.connectOnline('attacker', input.value);
+    });
+  }
+
+  private connectOnline(role: OnlineRole, hostInput?: string): void {
+    this.onlineRole = role;
+    this.onlineClient = new OnlineClient();
+    this.onlineClient.onStatus(status => this.handleOnlineStatus(status));
+    this.onlineClient.onAction(action => this.applyOnlineAction(action, false));
+    this.setOnlineStatus(role === 'defender' ? 'Creando sala...' : 'Conectando...');
+    this.onlineClient.connect(role, hostInput);
+  }
+
+  private handleOnlineStatus(status: OnlineStatus): void {
+    if (status.type === 'host_info') {
+      this.setOnlineStatus(`IP para el atacante: ${status.ip}:${status.port}\nEsperando atacante...`);
+      return;
+    }
+    if (status.type === 'waiting') {
+      return;
+    }
+    if (status.type === 'start') {
+      this.startOnlineMatch();
+      return;
+    }
+    if (status.type === 'error') {
+      this.setOnlineStatus(status.message);
+      return;
+    }
+    if (status.type === 'closed' && !this.onlineStarted) {
+      this.setOnlineStatus('Conexion cerrada');
+    }
+  }
+
+  private startOnlineMatch(): void {
+    if (this.onlineStarted) return;
+    this.onlineStarted = true;
+    this.tutorialActive = false;
+    this.gamePaused = false;
+    this.clearOnlineOverlay();
+    this.gameState = 'playing';
+    this.currentWaveIndex = 0;
+    this.spawnQueue = [];
+    this.spawnTimer = 0;
+    this.hud.setTotalWaves(1, 1);
+    this.hud.setWaveEnemies([]);
+    this.updateResources();
+    this.playMusic('music_battle');
+    if (this.onlineRole === 'attacker') {
+      this.createEnemySpawnButton();
+      this.createEnemySidePanel();
+    }
+    eventBus.emit('game:ready');
+  }
+
+  private clearOnlineOverlay(): void {
+    this.destroyOnlineIpInput();
+    this.onlineOverlay?.destroy();
+    this.onlineOverlay = null;
+    this.onlineStatusText = null;
+  }
+
+  private destroyOnlineIpInput(): void {
+    this.onlineIpInput?.remove();
+    this.onlineIpInput = null;
+  }
+
+  private setOnlineStatus(text: string): void {
+    this.onlineStatusText?.setText(text);
+  }
+
+  private broadcastOnlineAction(action: OnlineAction): void {
+    this.onlineClient?.sendAction(action);
+  }
+
+  private applyOnlineAction(action: OnlineAction, local: boolean): void {
+    if (action.type === 'spawn_enemy') {
+      const spawn = this.gridMap.getSpawnPoints()[0];
+      if (spawn) this.spawnEnemy(action.enemyId, spawn);
+      return;
+    }
+
+    if (action.type === 'set_speed') {
+      this.setSpeedMultiplier(action.speed, false);
+      return;
+    }
+
+    if (action.type === 'upgrade_tower') {
+      this.applyTowerTypeLevel(action.towerId, action.level);
+      return;
+    }
+
+    if (action.type === 'place_tower') {
+      const towerIndex = AVAILABLE_TOWERS.findIndex(t => t.id === action.towerId);
+      if (towerIndex < 0) return;
+      this.placeTowerFromOnline(towerIndex, action.gridX, action.gridY, local);
+      return;
+    }
+
+    if (action.type === 'place_troop') {
+      this.placeTroopFromOnline(action.characterId, action.gridX, action.gridY, local);
     }
   }
 
@@ -338,7 +600,8 @@ export class GameScene extends Phaser.Scene {
         const world = this.gridMap.gridToWorld(x, y);
         const sprite = this.add.sprite(world.x, world.y, textureKey)
           .setDepth(0)
-          .setDisplaySize(TILE_SIZE, TILE_SIZE);
+          .setDisplaySize(TILE_SIZE, TILE_SIZE)
+          .setVisible(false);
         this.tileSprites.push(sprite);
       }
     }
@@ -347,8 +610,10 @@ export class GameScene extends Phaser.Scene {
     const exitPt = this.gridMap.getExitPoint();
     const exitWorld = this.gridMap.gridToWorld(exitPt.x, exitPt.y);
     const wallSprite = this.add.sprite(exitWorld.x, exitWorld.y, 'wall_gate')
-      .setDepth(2).setDisplaySize(TILE_SIZE, TILE_SIZE);
+      .setDepth(2).setDisplaySize(TILE_SIZE, TILE_SIZE).setVisible(false);
     this.tileSprites.push(wallSprite);
+
+    this.renderer3d.buildLevel(this.gridMap);
 
     // Show level name
     this.showLevelName();
@@ -373,7 +638,7 @@ export class GameScene extends Phaser.Scene {
           ov.add(bg);
           const txt = this.add.text(this.scale.width / 2, this.scale.height / 2,
             '↻ Gira el dispositivo\npara jugar en horizontal', {
-              fontSize: '18px', color: '#ffffff', fontFamily: 'monospace',
+              fontSize: '18px', color: '#ffffff', fontFamily: PIXEL_FONT,
               align: 'center',
             }).setOrigin(0.5);
           ov.add(txt);
@@ -395,13 +660,13 @@ export class GameScene extends Phaser.Scene {
   private drawExteriorBars(): void {
     const bars = this.add.graphics().setDepth(50);
     // Top bar background (HUD area)
-    bars.fillStyle(0x0a0a1a, 1);
+    bars.fillStyle(retro.backdrop);
     bars.fillRect(0, 0, GAME_WIDTH, MAP_OFFSET_Y);
     // Bottom bar background (buttons area)
-    bars.fillStyle(0x0a0a1a, 1);
+    bars.fillStyle(retro.backdrop);
     bars.fillRect(0, MAP_OFFSET_Y + MAP_HEIGHT, GAME_WIDTH, GAME_HEIGHT - MAP_OFFSET_Y - MAP_HEIGHT);
     // Thin border lines separating bars from map
-    bars.lineStyle(1, 0x333344, 0.8);
+    bars.lineStyle(1, retro.line);
     bars.lineBetween(0, MAP_OFFSET_Y, GAME_WIDTH, MAP_OFFSET_Y);
     bars.lineBetween(0, MAP_OFFSET_Y + MAP_HEIGHT, GAME_WIDTH, MAP_OFFSET_Y + MAP_HEIGHT);
   }
@@ -413,7 +678,7 @@ export class GameScene extends Phaser.Scene {
     this.menuPanel = new MenuPanel(this);
     this.menuPanel.hasTowers = () => this.defenseSystem.getTowers().length > 0;
     this.menuPanel.isRoundActive = () => this.gameState === 'playing';
-    this.dungeonUI = new DungeonUI(this);
+    this.dungeonUI = new DungeonUI(this, () => ({ hp: this.wallHP, maxHP: this.wallMaxHP, gold: this.gold }));
     this.collectionUI = new CollectionUI(this);
 
     // Autoplay button (always visible in top bar)
@@ -421,57 +686,51 @@ export class GameScene extends Phaser.Scene {
 
     const touch = this.isTouch();
 
-    // Menu button (☰) — top-right on desktop, bottom-left slot on mobile (bottom bar)
-    const menuBtnSize = IS_MOBILE ? '18px' : (touch ? '22px' : '18px');
-    const menuBtnX    = IS_MOBILE ? BOTTOM_BAR_Y : GAME_WIDTH - 30; // repositioned below
-    const menuBtnY    = IS_MOBILE ? 4             : 14;
-    this.menuBtn = this.add.text(IS_MOBILE ? -999 : GAME_WIDTH - 30, menuBtnY, '☰', {
-      fontSize: menuBtnSize, color: '#cccccc', fontFamily: 'monospace',
-      backgroundColor: IS_MOBILE ? '#334' : '#222233',
-      padding: IS_MOBILE ? { x: 10, y: 6 } : { x: 8, y: 4 },
-    }).setOrigin(IS_MOBILE ? 0.5 : 0.5, 0).setDepth(250).setInteractive();
-    // On mobile, place in first slot of bottom bar (see createMobileMenuBtn below)
-    if (IS_MOBILE) {
-      this.menuBtn.setPosition(48, BOTTOM_BAR_Y);
-      this.menuBtn.setOrigin(0.5, 0.5);
-    }
-    void menuBtnX; // suppress unused warning
-    this.menuBtn.on('pointerdown', () => {
-      if (this.tutorialActive || this.inSubmenu) return;
+    this.cameraBtn = this.addHudButton(HUD_CAMERA_X, 'Cámara 3D', () => {
+      if (!this.canUseCameraControls()) return;
+      this.playSfx('sfx_click');
+      this.renderer3d.toggleCamera();
+    });
+    this.menuBtn = this.addHudButton(HUD_MENU_X, 'Menú', () => {
+      if (this.onlineRole === 'attacker' || this.tutorialActive || this.inSubmenu) return;
+      this.flightTouch = null;
       this.playSfx('sfx_click');
       if (this.menuPanel.isVisible()) this.menuPanel.hide();
       else if (this.gameState !== 'game_over' && this.gameState !== 'victory' && this.gameState !== 'dungeon') {
         this.menuPanel.show();
       }
     });
-    this.menuBtn.on('pointerover', () => this.menuBtn?.setStroke('#ffff44', 2));
-    this.menuBtn.on('pointerout', () => this.menuBtn?.setStroke('', 0));
+    if (IS_MOBILE) this.createFlightControls();
 
     // Troop button (left of tower buttons)
     this.createTroopButton();
 
     // Tower selection buttons at bottom
-    const btnH      = IS_MOBILE ? 42  : (touch ? 36  : 30);
-    const btnW      = IS_MOBILE ? 60  : (touch ? 110 : 100);
-    const fontSize  = IS_MOBILE ? '13px' : (touch ? '10px' : '9px');
+    const btnH = TOWER_BUTTON_HEIGHT;
+    const btnW = TOWER_BUTTON_WIDTH;
+    const fontSize = IS_MOBILE ? '13px' : '12px';
     const btnY      = BOTTOM_BAR_Y;
-    // Mobile: slots 3-6 → centres at 240, 336, 432, 528 (96px spacing). Desktop: unchanged.
-    const btnSpacing = IS_MOBILE ? 96  : (touch ? 118 : 120);
-    const btnStartX  = IS_MOBILE ? 240 : ((touch ? 190 : 200) + MAP_OFFSET_X);
+    const btnSpacing = IS_MOBILE ? 106 : 120;
+    const btnStartX = IS_MOBILE ? 178 : MAP_OFFSET_X + 200;
+    const shortNames = ['Flechas', 'Cañón', 'Balista', 'Arcana'];
 
     AVAILABLE_TOWERS.forEach((tower, i) => {
       const btnX = btnStartX + i * btnSpacing;
       const container = this.add.container(btnX, btnY).setDepth(100);
 
       const bg = this.add.graphics();
-      bg.fillStyle(0x333333, 0.9);
-      bg.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
+      this.drawTowerButton(bg, false);
       container.add(bg);
 
-      const txt = this.add.text(0, 0, `${tower.name}\n$${tower.cost}`, {
-        fontSize, color: '#ffffff', fontFamily: 'monospace', align: 'center',
-      }).setOrigin(0.5);
-      container.add(txt);
+      const icon = this.add.sprite(-btnW / 2 + 19, 0, tower.id).setDisplaySize(24, 24);
+      const labelX = -btnW / 2 + 36;
+      const title = this.add.text(labelX, -12, shortNames[i], {
+        fontSize, color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
+      });
+      const cost = this.add.text(labelX, 2, `${tower.cost} oro`, {
+        fontSize: '10px', color: '#ffcc00', fontFamily: retro.code,
+      });
+      container.add([icon, title, cost]);
 
       const border = this.add.graphics();
       container.add(border);
@@ -507,12 +766,23 @@ export class GameScene extends Phaser.Scene {
 
     this.createRangeToggleButton();
     this.createSpeedButton();
-    if (IS_MOBILE) {
-      this.createDeleteModeButton();
-      // menuBtn lives in the bottom bar on mobile — add it to the managed list
-      if (this.menuBtn) this.bottomBarContainers.push(this.menuBtn as unknown as Phaser.GameObjects.Container);
-    }
+    if (IS_MOBILE) this.createDeleteModeButton();
     this.updateResources();
+  }
+
+  private addHudButton(x: number, label: string, press: () => void, primary = false): Phaser.GameObjects.Text {
+    const button = this.add.text(x, MAP_OFFSET_Y / 2, label, {
+      fontFamily: PIXEL_FONT,
+      fontSize: IS_MOBILE ? '16px' : '14px',
+      fontStyle: 'bold',
+      color: primary ? '#1a1323' : retro.ink,
+      backgroundColor: primary ? '#ffcc00' : '#333355',
+      padding: { x: 11, y: 6 },
+    }).setOrigin(0.5).setDepth(250).setInteractive({ useHandCursor: true });
+    button.on('pointerover', () => button.setBackgroundColor(primary ? '#ffe365' : '#4c4c6e'));
+    button.on('pointerout', () => button.setBackgroundColor(primary ? '#ffcc00' : '#333355'));
+    button.on('pointerdown', press);
+    return button;
   }
 
   private setupInput(): void {
@@ -532,6 +802,8 @@ export class GameScene extends Phaser.Scene {
           // Preview on hover (desktop only — mobile uses tap)
           if (!IS_MOBILE) {
             zone.on('pointerover', () => {
+              if (this.renderer3d.isFreeCamera()) return;
+              if (this.onlineRole === 'attacker') return;
               this.showPlacementPreview(world.x, world.y, this.towerSprites.has(`${x},${y}`));
               if (!this.showRanges) this.showHoverRange(x, y);
             });
@@ -542,6 +814,8 @@ export class GameScene extends Phaser.Scene {
           }
 
           zone.on('pointerdown', (_pointer: Phaser.Input.Pointer) => {
+            if (this.renderer3d.isFreeCamera()) return;
+            if (this.onlineRole === 'attacker') return;
             // Mobile tap range preview (no hover on touch)
             if (IS_MOBILE && !this.showRanges) {
               this.showHoverRange(x, y);
@@ -564,63 +838,22 @@ export class GameScene extends Phaser.Scene {
               }
               return;
             }
-            if (this.gameState !== 'playing' && this.gameState !== 'preparing') return;
-            if (this.menuPanel.isVisible()) return;
-
-            // Troop placement
-            if (this.selectedCharacterId) {
-              const charInst = this.characterManager.getOwnedCharacter(this.selectedCharacterId);
-              if (!charInst) return;
-              const hasTower = this.towerSprites.has(`${x},${y}`);
-              const placed = this.troopSystem.placeTroop(charInst, x, y, world.x, world.y, hasTower);
-              if (placed) {
-                const textureKey = this.textures.exists(charInst.data.id) ? charInst.data.id : `troop_${charInst.data.type}`;
-                const sprite = this.add.sprite(placed.worldX, placed.worldY, textureKey).setDepth(12);
-                if (hasTower) sprite.setScale(0.7);
-                this.troopSprites.set(charInst.data.id, sprite);
-                placed.sprite = sprite;
-                this.selectedCharacterId = null;
-                this.clearPlacementPreview();
-                this.playSfx('sfx_place');
-              }
+            // No selection active: clicking a placed tower/troop marks it for FPV camera (C key)
+            if (!this.selectedCharacterId && this.selectedTowerIndex < 0) {
+              this.tryFocusEntityAt(x, y);
               return;
             }
 
-            if (this.selectedTowerIndex < 0) return;
-
-            const tower = AVAILABLE_TOWERS[this.selectedTowerIndex];
-            if (this.gold < tower.cost) {
-              return;
-            }
-
-            const placed = this.defenseSystem.placeTower(tower, x, y);
-            if (placed) {
-              // Apply global type level to newly placed tower
-              placed.level = this.getTowerTypeLevel(tower.id);
-              this.gold -= tower.cost;
-              this.updateResources();
-
-              const sprite = this.add.sprite(placed.worldX, placed.worldY, tower.id).setDepth(5);
-              this.towerSprites.set(`${x},${y}`, sprite);
-              placed.sprite = sprite;
-              this.applyTowerLevelVisual(sprite, placed.level, tower.id);
-
-              this.selectedTowerIndex = -1;
-              this.updateTowerButtonHighlights();
-              this.clearPlacementPreview();
-              this.playSfx('sfx_place');
-              SoundFX.towerPlace();
-            } else {
-              console.log('[TD] Cannot place tower at', x, y, '(already occupied?)');
-            }
+            this.tryPlaceAt(x, y);
           });
         }
       }
     }
 
-    // Right-click cancels tower/troop selection
+    // Right-click cancels tower/troop selection (in aerial mode; in 3D it rotates the camera)
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (pointer.rightButtonDown()) {
+        if (this.renderer3d.isFreeCamera()) return;
         if (this.selectedTowerIndex >= 0 || this.selectedCharacterId) {
           this.selectedTowerIndex = -1;
           this.selectedCharacterId = null;
@@ -633,6 +866,265 @@ export class GameScene extends Phaser.Scene {
 
     // Prevent browser context menu on the game canvas
     this.game.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  private canUseCameraControls(): boolean {
+    return !this.gamePaused && !this.inSubmenu && !this.tutorialActive
+      && !this.menuPanel.isVisible() && this.gameState !== 'dungeon'
+      && this.gameState !== 'game_over' && this.gameState !== 'victory';
+  }
+
+  /** Place the currently selected troop or tower at a grid cell. Returns true on success. */
+  private tryPlaceAt(gx: number, gy: number): boolean {
+    if (this.onlineRole === 'attacker') return false;
+    if (this.gameState !== 'playing' && this.gameState !== 'preparing') return false;
+    if (this.menuPanel.isVisible()) return false;
+    if (!this.gridMap.isBuildable(gx, gy)) return false;
+
+    if (this.selectedCharacterId) {
+      return this.placeTroopFromOnline(this.selectedCharacterId, gx, gy, true);
+    }
+
+    if (this.selectedTowerIndex < 0) return false;
+    return this.placeTowerFromOnline(this.selectedTowerIndex, gx, gy, true);
+  }
+
+  private placeTroopFromOnline(characterId: string, gx: number, gy: number, local: boolean): boolean {
+    if (!this.gridMap.isBuildable(gx, gy)) return false;
+    const charInst = this.characterManager.getOwnedCharacter(characterId);
+    if (!charInst) return false;
+    const world = this.gridMap.gridToWorld(gx, gy);
+    const hasTower = this.towerSprites.has(`${gx},${gy}`);
+    const placed = this.troopSystem.placeTroop(charInst, gx, gy, world.x, world.y, hasTower);
+    if (!placed) return false;
+    const textureKey = this.textures.exists(charInst.data.id) ? charInst.data.id : `troop_${charInst.data.type}`;
+    const sprite = this.add.sprite(placed.worldX, placed.worldY, textureKey).setDepth(12).setVisible(false);
+    if (hasTower) sprite.setScale(0.7);
+    this.troopSprites.set(charInst.data.id, sprite);
+    placed.sprite = sprite;
+    if (local) {
+      this.selectedCharacterId = null;
+      this.clearPlacementPreview();
+      this.playSfx('sfx_place');
+      this.broadcastOnlineAction({ type: 'place_troop', characterId, gridX: gx, gridY: gy });
+    }
+    return true;
+  }
+
+  private placeTowerFromOnline(towerIndex: number, gx: number, gy: number, local: boolean): boolean {
+    const tower = AVAILABLE_TOWERS[towerIndex];
+    if (!tower) return false;
+    if (!this.gridMap.isBuildable(gx, gy)) return false;
+    if (local && this.gold < tower.cost) return false;
+
+    const placed = this.defenseSystem.placeTower(tower, gx, gy);
+    if (!placed) {
+      console.log('[TD] Cannot place tower at', gx, gy, '(already occupied?)');
+      return false;
+    }
+    placed.level = this.getTowerTypeLevel(tower.id);
+    if (local) {
+      this.gold -= tower.cost;
+      this.updateResources();
+    }
+
+    const sprite = this.add.sprite(placed.worldX, placed.worldY, tower.id).setDepth(5).setVisible(false);
+    this.towerSprites.set(`${gx},${gy}`, sprite);
+    placed.sprite = sprite;
+    this.applyTowerLevelVisual(sprite, placed.level, tower.id);
+
+    if (local) {
+      this.selectedTowerIndex = -1;
+      this.updateTowerButtonHighlights();
+      this.clearPlacementPreview();
+      this.playSfx('sfx_place');
+      SoundFX.towerPlace();
+      this.broadcastOnlineAction({ type: 'place_tower', towerId: tower.id, gridX: gx, gridY: gy });
+    }
+    return true;
+  }
+
+  /** Mark the tower/troop sitting at a grid cell as the FPV camera candidate */
+  private tryFocusEntityAt(gx: number, gy: number): void {
+    if (this.onlineRole === 'attacker') {
+      const enemy = this.activeEnemies.find(e => {
+        const p = this.gridMap.worldToGrid(e.worldX, e.worldY);
+        return e.currentHP > 0 && p.x === gx && p.y === gy;
+      });
+      if (enemy) {
+        this.fpvCandidate = { kind: 'enemy', id: enemy.id };
+        this.showCameraNotice(`📷 ${enemy.data.name} — pulsa C para ver en primera persona`);
+      }
+      return;
+    }
+    const tower = this.defenseSystem.getTowers().find(t => t.gridX === gx && t.gridY === gy);
+    if (tower) {
+      this.fpvCandidate = { kind: 'tower', gridX: gx, gridY: gy };
+      this.showCameraNotice(`📷 ${tower.data.name} — pulsa C para ver en primera persona`);
+      return;
+    }
+    const troop = this.troopSystem?.getTroops().find(t => t.homeGridX === gx && t.homeGridY === gy);
+    if (troop) {
+      this.fpvCandidate = { kind: 'troop', id: troop.id };
+      this.showCameraNotice(`📷 ${troop.character.data.name} — pulsa C para ver en primera persona`);
+    }
+  }
+
+  /** Same as tryFocusEntityAt but using an exact ground point (tile units) from a 3D raycast */
+  private tryFocusEntityNear(tx: number, tz: number): void {
+    if (this.onlineRole === 'attacker') {
+      for (const enemy of this.activeEnemies) {
+        const dx = (enemy.worldX - MAP_OFFSET_X) / TILE_SIZE - tx;
+        const dz = (enemy.worldY - MAP_OFFSET_Y) / TILE_SIZE - tz;
+        if (enemy.currentHP > 0 && dx * dx + dz * dz < 0.5) {
+          this.fpvCandidate = { kind: 'enemy', id: enemy.id };
+          this.showCameraNotice(`📷 ${enemy.data.name} — pulsa C para ver en primera persona`);
+          return;
+        }
+      }
+      return;
+    }
+    if (this.troopSystem) {
+      for (const troop of this.troopSystem.getTroops()) {
+        const dx = (troop.worldX - MAP_OFFSET_X) / TILE_SIZE - tx;
+        const dz = (troop.worldY - MAP_OFFSET_Y) / TILE_SIZE - tz;
+        if (dx * dx + dz * dz < 0.5) {
+          this.fpvCandidate = { kind: 'troop', id: troop.id };
+          this.showCameraNotice(`📷 ${troop.character.data.name} — pulsa C para ver en primera persona`);
+          return;
+        }
+      }
+    }
+    this.tryFocusEntityAt(Math.floor(tx), Math.floor(tz));
+  }
+
+  /** Pointer handlers for placing/selecting while in free/FPV camera */
+  private setup3DPointerHandlers(): void {
+    const isMapInput = (pointer: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) =>
+      this.renderer3d.isFreeCamera() && this.canUseCameraControls() && !pointer.rightButtonDown()
+      && !over.some(item => !(item instanceof Phaser.GameObjects.Zone));
+
+    const placeOrFocus = (pointer: Phaser.Input.Pointer) => {
+      if (this.selectedCharacterId || this.selectedTowerIndex >= 0) {
+        const tile = this.renderer3d.pickTile(pointer.x, pointer.y);
+        if (tile && this.tryPlaceAt(tile.x, tile.y)) this.renderer3d.setPreview(null);
+        return;
+      }
+      const point = this.renderer3d.pickGround(pointer.x, pointer.y);
+      if (point) this.tryFocusEntityNear(point.x, point.z);
+    };
+
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) => {
+      if (!isMapInput(pointer, over)) return;
+      if (!pointer.wasTouch) {
+        placeOrFocus(pointer);
+      } else if (!this.flightTouch) {
+        this.flightTouch = { id: pointer.id, x: pointer.x, y: pointer.y, dragged: false };
+      }
+    });
+
+    this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (!this.renderer3d.isFreeCamera()) return;
+      const touch = this.flightTouch;
+      if (touch?.id === pointer.id && (touch.dragged || pointer.getDistance() >= 10)) {
+        this.renderer3d.rotateFreeCamera(pointer.x - touch.x, pointer.y - touch.y);
+        touch.x = pointer.x;
+        touch.y = pointer.y;
+        touch.dragged = true;
+        this.renderer3d.setPreview(null);
+      } else if (!pointer.wasTouch) {
+        this.update3DPlacementPreview(pointer);
+      }
+    });
+
+    this.input.on('pointerup', (pointer: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) => {
+      const touch = this.flightTouch;
+      if (touch?.id !== pointer.id) return;
+      this.flightTouch = null;
+      if (!touch.dragged && pointer.getDistance() < 10 && isMapInput(pointer, over)) placeOrFocus(pointer);
+    });
+    this.input.on('pointerupoutside', () => { this.flightTouch = null; });
+  }
+
+  private createFlightControls(): void {
+    const controls = this.add.container(0, 0).setDepth(245).setVisible(false);
+    this.flightControls = controls;
+    const left = MAP_OFFSET_X + 32;
+    const right = MAP_OFFSET_X + MAP_WIDTH - 32;
+    const bottom = MAP_OFFSET_Y + MAP_HEIGHT - 32;
+    const keys = [
+      {x: left + 52, y: bottom - 50, label: '▲', key: 'KeyW'},
+      {x: left, y: bottom, label: '◀', key: 'KeyA'},
+      {x: left + 52, y: bottom, label: '▼', key: 'KeyS'},
+      {x: left + 104, y: bottom, label: '▶', key: 'KeyD'},
+      {x: right, y: bottom - 50, label: 'Subir', key: 'KeyE'},
+      {x: right, y: bottom, label: 'Bajar', key: 'KeyQ'},
+    ];
+
+    for (const {x, y, label, key} of keys) {
+      const hit = this.add.rectangle(x, y, 48, 44, retro.button, 0.95).setInteractive();
+      hit.setStrokeStyle(1, retro.amber);
+      const caption = this.add.text(x, y, label, {
+        fontSize: '14px', fontFamily: PIXEL_FONT, color: '#eef7fb',
+      }).setOrigin(0.5);
+      let pointerId: number | null = null;
+      const release = (pointer: Phaser.Input.Pointer) => {
+        if (pointerId !== pointer.id) return;
+        pointerId = null;
+        this.renderer3d.setFlightInput(key, false);
+        hit.setFillStyle(retro.button, 0.95);
+      };
+      hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (!this.canUseCameraControls() || pointerId !== null) return;
+        pointerId = pointer.id;
+        this.renderer3d.setFlightInput(key, true);
+        hit.setFillStyle(retro.hover);
+      });
+      hit.on('pointerup', release);
+      hit.on('pointerout', release);
+      this.input.on('pointerup', release);
+      this.input.on('pointerupoutside', release);
+      controls.add([hit, caption]);
+    }
+  }
+
+  private update3DPlacementPreview(pointer: Phaser.Input.Pointer): void {
+    if (this.gamePaused || this.menuPanel.isVisible()
+      || (!this.selectedCharacterId && this.selectedTowerIndex < 0)) {
+      this.renderer3d.setPreview(null);
+      return;
+    }
+    const tile = this.renderer3d.pickTile(pointer.x, pointer.y);
+    if (!tile || !this.gridMap.isBuildable(tile.x, tile.y)) {
+      this.renderer3d.setPreview(null);
+      return;
+    }
+    const hasTower = this.towerSprites.has(`${tile.x},${tile.y}`);
+
+    if (this.selectedCharacterId) {
+      const charInst = this.characterManager.getOwnedCharacter(this.selectedCharacterId);
+      if (!charInst) {
+        this.renderer3d.setPreview(null);
+        return;
+      }
+      const texKey = this.textures.exists(charInst.data.id) ? charInst.data.id : `troop_${charInst.data.type}`;
+      this.renderer3d.setPreview({
+        texKey, gridX: tile.x, gridY: tile.y,
+        radiusTiles: charInst.getFinalStats().range,
+        color: 0x44ff44, scale: hasTower ? 0.62 : 0.88,
+      });
+      return;
+    }
+
+    if (hasTower) {
+      this.renderer3d.setPreview(null);
+      return;
+    }
+    const tower = AVAILABLE_TOWERS[this.selectedTowerIndex];
+    this.renderer3d.setPreview({
+      texKey: tower.id, gridX: tile.x, gridY: tile.y,
+      radiusTiles: tower.range, color: 0x44aaff,
+    });
   }
 
   private setupEventListeners(): void {
@@ -697,10 +1189,8 @@ export class GameScene extends Phaser.Scene {
     });
 
     eventBus.on('enemy:reached_end', (_enemy: unknown) => {
-      this.wallHP -= 10;
-      if (this.wallHP < 0) this.wallHP = 0;
+      this.setWallHealth(this.wallHP - 10);
       SoundFX.enemyReachEnd();
-      eventBus.emit('wall:damaged', this.wallHP, this.wallMaxHP);
 
       // Screen shake
       this.cameras.main.shake(200, 0.008);
@@ -734,12 +1224,14 @@ export class GameScene extends Phaser.Scene {
       r.cleared = true;
 
       switch (r.type) {
-        case 'rest':
-          // Heal wall
-          this.wallHP = Math.min(this.wallHP + 20, this.wallMaxHP);
-          this.showDungeonReward('🏕 Descanso', ['Muralla +20 HP', `HP: ${this.wallHP}/${this.wallMaxHP}`]);
-          eventBus.emit('wall:damaged', this.wallHP, this.wallMaxHP);
+        case 'rest': {
+          const previousHP = this.wallHP;
+          this.setWallHealth(previousHP + 20);
+          const restored = this.wallHP - previousHP;
+          const result = restored > 0 ? `Muralla +${restored} HP` : 'Muralla al máximo';
+          this.showDungeonReward('🏕 Descanso', [result, `HP: ${this.wallHP}/${this.wallMaxHP}`]);
           break;
+        }
 
         case 'combat': {
           const goldReward = 50 + this.currentWaveIndex * 15;
@@ -749,10 +1241,10 @@ export class GameScene extends Phaser.Scene {
               this.updateResources();
               challenge.showResult('⚔ Victoria', [`+${goldReward} Oro`]);
             } else {
-              this.wallHP = Math.max(0, this.wallHP - 25);
-              eventBus.emit('wall:damaged', { current: this.wallHP, max: this.wallMaxHP });
+              this.setWallHealth(this.wallHP - 25);
               challenge.showResult('⚔ Derrota', ['La muralla recibe 25 de daño']);
               if (this.wallHP <= 0) {
+                this.gameState = 'game_over';
                 this.time.delayedCall(2600, () => this.showGameOver());
               }
             }
@@ -771,10 +1263,10 @@ export class GameScene extends Phaser.Scene {
               if (charResult) lines.push(`¡Nuevo: ${charResult}!`);
               challenge.showResult('💀 Victoria Élite', lines);
             } else {
-              this.wallHP = Math.max(0, this.wallHP - 25);
-              eventBus.emit('wall:damaged', { current: this.wallHP, max: this.wallMaxHP });
+              this.setWallHealth(this.wallHP - 25);
               challenge.showResult('💀 Derrota', ['La muralla recibe 25 de daño']);
               if (this.wallHP <= 0) {
+                this.gameState = 'game_over';
                 this.time.delayedCall(2600, () => this.showGameOver());
               }
             }
@@ -817,9 +1309,7 @@ export class GameScene extends Phaser.Scene {
               this.processChestResultInPlace(result, challenge);
             } else {
               this.playSfx('sfx_chest_fail', 0.35);
-              this.wallHP -= 10;
-              if (this.wallHP < 0) this.wallHP = 0;
-              eventBus.emit('wall:damaged', this.wallHP, this.wallMaxHP);
+              this.setWallHealth(this.wallHP - 10);
               challenge.showResult('📦 Cofre cerrado', ['Respuesta incorrecta', 'Muralla -10 HP']);
               if (this.wallHP <= 0) {
                 this.gameState = 'game_over';
@@ -834,6 +1324,7 @@ export class GameScene extends Phaser.Scene {
 
     eventBus.on('dungeon:exit', () => {
       this.inSubmenu = false;
+      if (this.gameState === 'game_over') return;
       this.gameState = 'preparing';
       this.playMusic('music_menu');
       eventBus.emit('game:resume');
@@ -882,6 +1373,7 @@ export class GameScene extends Phaser.Scene {
       this.hideGameUI();
     });
     eventBus.on('menu:escPressed', () => {
+      if (this.onlineRole === 'attacker') return;
       if (this.tutorialActive) return;
       if (this.inSubmenu) return;
       if (this.gameState === 'dungeon') return;
@@ -897,8 +1389,9 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  /** Hide the game scenario (tiles, towers, troops, enemies, projectiles, HP bars) */
+  /** Hide the game scenario (3D canvas, overlays, HP bars) */
   private hideScenario(): void {
+    this.renderer3d.setVisible(false);
     for (const s of this.tileSprites) s.setVisible(false);
     for (const s of this.towerSprites.values()) s.setVisible(false);
     for (const s of this.troopSprites.values()) s.setVisible(false);
@@ -911,24 +1404,63 @@ export class GameScene extends Phaser.Scene {
     if (this.previewRangeGraphics) this.previewRangeGraphics.setVisible(false);
     if (this.hoverRangeGraphics) this.hoverRangeGraphics.setVisible(false);
     if (this.troopProjectileGraphics) this.troopProjectileGraphics.setVisible(false);
+    if (this.vfxGraphics) this.vfxGraphics.setVisible(false);
+    if (this.ultChargeGraphics) this.ultChargeGraphics.setVisible(false);
     if (this.waveKillText) this.waveKillText.setVisible(false);
     if (this.levelNameText) this.levelNameText.setVisible(false);
   }
 
-  /** Show the game scenario */
+  /** Show the game scenario (2D world sprites stay hidden — the 3D layer replaces them) */
   private showScenario(): void {
-    for (const s of this.tileSprites) s.setVisible(true);
-    for (const s of this.towerSprites.values()) s.setVisible(true);
-    for (const s of this.troopSprites.values()) s.setVisible(true);
-    for (const s of this.enemySprites.values()) s.setVisible(true);
-    for (const s of this.projectileSprites.values()) s.setVisible(true);
-    for (const g of this.enemyHPBars.values()) g.setVisible(true);
-    for (const t of this.enemyHPTexts.values()) t.setVisible(true);
-    for (const s of this.troopProjSprites.values()) s.setVisible(true);
-    if (this.rangeGraphics) this.rangeGraphics.setVisible(true);
-    if (this.troopProjectileGraphics) this.troopProjectileGraphics.setVisible(true);
+    this.renderer3d.setVisible(true);
+    const overlays = !this.renderer3d.isFreeCamera();
+    for (const g of this.enemyHPBars.values()) g.setVisible(overlays);
+    for (const t of this.enemyHPTexts.values()) t.setVisible(overlays);
+    if (this.rangeGraphics) this.rangeGraphics.setVisible(overlays);
+    if (this.vfxGraphics) this.vfxGraphics.setVisible(overlays);
+    if (this.ultChargeGraphics) this.ultChargeGraphics.setVisible(overlays);
     if (this.waveKillText) this.waveKillText.setVisible(true);
     if (this.levelNameText) this.levelNameText.setVisible(true);
+  }
+
+  /** Toggle 2D in-world overlays when switching camera modes */
+  private onCameraModeChanged(mode: CameraMode): void {
+    const show = mode === 'aerial';
+    this.cameraBtn?.setText(show ? 'Cámara 3D' : 'Vista aérea');
+    this.flightControls?.setVisible(mode === 'free');
+    this.flightControls?.each((child: Phaser.GameObjects.GameObject) => {
+      if (child instanceof Phaser.GameObjects.Rectangle) child.setFillStyle(retro.button, 0.95);
+    });
+    this.flightTouch = null;
+    for (const g of this.enemyHPBars.values()) g.setVisible(show);
+    for (const t of this.enemyHPTexts.values()) t.setVisible(show);
+    for (const p of this.hitParticles) p.sprite.setVisible(show);
+    for (const ft of this.floatingTexts) ft.text.setVisible(show);
+    if (this.rangeGraphics) this.rangeGraphics.setVisible(show);
+    if (this.vfxGraphics) this.vfxGraphics.setVisible(show);
+    if (this.ultChargeGraphics) this.ultChargeGraphics.setVisible(show);
+    if (this.previewRangeGraphics) this.previewRangeGraphics.setVisible(show);
+    if (this.hoverRangeGraphics) this.hoverRangeGraphics.setVisible(show);
+    if (!show) this.clearPlacementPreview();
+    if (show) this.fpvCandidate = null;
+
+    const label = mode === 'free'
+      ? (IS_MOBILE ? 'Arrastra para mirar · Mantén pulsadas las flechas para volar' : 'WASD mover · Clic derecho y arrastrar · Q/E bajar/subir · C volver')
+      : mode === 'fpv'
+        ? '📷 Vista en primera persona — pulsa C para volver'
+        : '📷 Cámara aérea';
+    this.showCameraNotice(label);
+  }
+
+  private showCameraNotice(label: string): void {
+    const notice = this.add.text(GAME_WIDTH / 2, MAP_OFFSET_Y + 24, label, {
+      fontSize: '12px', color: '#ffffff', fontFamily: PIXEL_FONT,
+      backgroundColor: '#000000aa', padding: { x: 10, y: 5 },
+    }).setOrigin(0.5).setDepth(170);
+    this.tweens.add({
+      targets: notice, alpha: 0, delay: 2200, duration: 600,
+      onComplete: () => notice.destroy(),
+    });
   }
 
   /** Hide all game UI (HUD, bottom bar, start button, menu btn) for submenus */
@@ -937,9 +1469,14 @@ export class GameScene extends Phaser.Scene {
     this.troopSidePanel.hide();
     if (this.startWaveBtn) this.startWaveBtn.setVisible(false);
     if (this.menuBtn) this.menuBtn.setVisible(false);
+    this.cameraBtn?.setVisible(false);
+    this.flightControls?.setVisible(false);
     if (this.autoplayBtn) this.autoplayBtn.setVisible(false);
     for (const c of this.towerButtons) c.setVisible(false);
     for (const c of this.bottomBarContainers) c.setVisible(false);
+    if (this.enemySpawnBtn) this.enemySpawnBtn.setVisible(false);
+    if (this.enemySidePanel) this.enemySidePanel.setVisible(false);
+    this.hideEnemyDropdown();
     this.hideTroopDropdown();
     this.hideTowerTooltip();
     this.hideTroopTooltip();
@@ -948,6 +1485,14 @@ export class GameScene extends Phaser.Scene {
   /** Show all game UI after returning from a submenu */
   private showGameUI(): void {
     this.hud.show();
+    if (this.onlineRole === 'attacker') {
+      if (this.enemySpawnBtn) this.enemySpawnBtn.setVisible(true);
+      if (this.enemySidePanel) this.enemySidePanel.setVisible(true);
+      this.hideDefenderControlsForAttacker();
+      return;
+    }
+    this.cameraBtn?.setVisible(true);
+    this.flightControls?.setVisible(this.renderer3d.getMode() === 'free');
     this.troopSidePanel.show(); // no-op on mobile (guard inside)
     if (this.startWaveBtn) this.startWaveBtn.setVisible(true);
     if (this.menuBtn) this.menuBtn.setVisible(true);
@@ -1041,6 +1586,37 @@ export class GameScene extends Phaser.Scene {
     this.updateRangeGraphics();
 
     this.commanderSystem.update(delta);
+
+    // 3D scene sync + render
+    const animDelta = this.gameState === 'playing' ? delta * this.speedMultiplier : 0;
+    this.renderer3d.frame(delta, animDelta, {
+      enemies: this.activeEnemies,
+      towers: this.defenseSystem ? this.defenseSystem.getTowers() : [],
+      troops: this.troopSystem ? this.troopSystem.getTroops() : [],
+      projectiles: this.defenseSystem ? this.defenseSystem.getProjectiles() : [],
+      troopProjectiles: this.troopSystem ? this.troopSystem.getProjectiles() : [],
+      ranges: this.build3DRangeList(),
+    });
+  }
+
+  /** Range circles shown in the 3D view (free/FPV camera) when "Rangos" is ON */
+  private build3DRangeList(): RangeInfo[] {
+    const ranges: RangeInfo[] = [];
+    if (!this.renderer3d.isFreeCamera() || !this.showRanges) return ranges;
+    if (this.defenseSystem) {
+      for (const tower of this.defenseSystem.getTowers()) {
+        ranges.push({ worldX: tower.worldX, worldY: tower.worldY, radiusTiles: tower.data.range, color: 0x44aaff });
+      }
+    }
+    if (this.troopSystem) {
+      for (const troop of this.troopSystem.getTroops()) {
+        ranges.push({
+          worldX: troop.homeWorldX, worldY: troop.homeWorldY,
+          radiusTiles: troop.character.getFinalStats().range, color: 0x44ff44,
+        });
+      }
+    }
+    return ranges;
   }
 
   private updatePlaying(delta: number): void {
@@ -1064,6 +1640,7 @@ export class GameScene extends Phaser.Scene {
     this.troopSystem.update(delta, this.activeEnemies);
     this.updateTroopSprites();
     this.troopSidePanel.update(this.troopSystem.getTroops(), this.troopSystem.getUltimateCharges());
+    this.updateEnemySidePanel(delta);
 
     // Update enemy sprites
     this.updateEnemySprites();
@@ -1078,7 +1655,7 @@ export class GameScene extends Phaser.Scene {
     this.cleanDeadEnemies();
 
     // Check if wave is complete
-    if (this.spawnQueue.length === 0 && this.activeEnemies.length === 0) {
+    if (!this.onlineStarted && this.spawnQueue.length === 0 && this.activeEnemies.length === 0) {
       this.onWaveComplete();
     }
   }
@@ -1108,7 +1685,7 @@ export class GameScene extends Phaser.Scene {
 
     const spriteKey = this.textures.exists(data.id) ? data.id : 'character-placeholder';
     const sprite = this.add.sprite(world.x, world.y, spriteKey)
-      .setDepth(10);
+      .setDepth(10).setVisible(false);
 
     // Play walk animation if available
     const animKey = data.id + '_walk';
@@ -1132,11 +1709,13 @@ export class GameScene extends Phaser.Scene {
       }
 
       // HP bar
+      const overlaysVisible = !this.renderer3d.isFreeCamera();
       let hpBar = this.enemyHPBars.get(enemy.id);
       if (!hpBar) {
         hpBar = this.add.graphics().setDepth(20);
         this.enemyHPBars.set(enemy.id, hpBar);
       }
+      hpBar.setVisible(overlaysVisible);
       hpBar.clear();
       const barW = 28;
       const barH = 4;
@@ -1157,12 +1736,13 @@ export class GameScene extends Phaser.Scene {
       let hpText = this.enemyHPTexts.get(enemy.id);
       if (!hpText) {
         hpText = this.add.text(0, 0, '', {
-          fontSize: '8px', color: '#ffffff', fontFamily: 'monospace',
+          fontSize: '8px', color: '#ffffff', fontFamily: PIXEL_FONT,
         }).setOrigin(0.5).setDepth(21);
         this.enemyHPTexts.set(enemy.id, hpText);
       }
       hpText.setText(hpStr);
       hpText.setPosition(enemy.worldX, barY - 7);
+      hpText.setVisible(overlaysVisible);
     }
   }
 
@@ -1186,7 +1766,7 @@ export class GameScene extends Phaser.Scene {
     this.projectileSprites.clear();
 
     if (!this.projectileGraphics) {
-      this.projectileGraphics = this.add.graphics().setDepth(15);
+      this.projectileGraphics = this.add.graphics().setDepth(15).setVisible(false);
     }
     this.projectileGraphics.clear();
 
@@ -1426,16 +2006,20 @@ export class GameScene extends Phaser.Scene {
     this.gold += bonus;
     this.updateResources();
 
-    // Show bonus text in center
-    const bonusText = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 30,
-      `Ronda completada! +${bonus}g   ☠ ${this.waveKills} eliminados`, {
-        fontSize: '14px', color: '#ffdd44', fontFamily: 'monospace',
-        stroke: '#000000', strokeThickness: 3,
-      }).setOrigin(0.5).setDepth(200);
+    const center = MAP_OFFSET_X + MAP_WIDTH / 2;
+    const banner = this.add.container(center, MAP_OFFSET_Y + 76).setDepth(200);
+    const frame = this.add.graphics();
+    drawFrame(frame, -166, -28, 332, 56, retro.amber);
+    const title = this.add.text(0, -13, 'Ronda completada', {
+      fontSize: '17px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
+    }).setOrigin(0.5);
+    const reward = this.add.text(0, 11, `+${bonus} oro  /  ${this.waveKills} bajas`, {
+      fontSize: '13px', color: '#ffcc00', fontFamily: retro.code,
+    }).setOrigin(0.5);
+    banner.add([frame, title, reward]);
     this.tweens.add({
-      targets: bonusText, y: bonusText.y - 40, alpha: 0,
-      duration: 2000, ease: 'Power2',
-      onComplete: () => bonusText.destroy(),
+      targets: banner, alpha: 0, delay: 1450, duration: 380,
+      onComplete: () => banner.destroy(),
     });
 
     // Auto-save
@@ -1460,24 +2044,27 @@ export class GameScene extends Phaser.Scene {
     this.enterPreparationPhase(this.currentWaveIndex + 1);
   }
 
+  private drawTowerButton(bg: Phaser.GameObjects.Graphics, selected: boolean): void {
+    const w = TOWER_BUTTON_WIDTH, h = TOWER_BUTTON_HEIGHT;
+    bg.clear();
+    drawFrame(bg, -w / 2, -h / 2, w, h, selected ? retro.jade : retro.line, selected ? retro.hover : retro.button);
+  }
+
   private updateTowerButtonHighlights(): void {
     this.towerButtons.forEach((container, i) => {
-      const bg = container.getAt(0) as Phaser.GameObjects.Graphics;
-      bg.clear();
-      if (i === this.selectedTowerIndex) {
-        bg.fillStyle(0x44aa44, 0.9);
-        bg.fillRect(-50, -15, 100, 30);
-        bg.lineStyle(2, 0x88ff88);
-        bg.strokeRect(-50, -15, 100, 30);
-      } else {
-        bg.fillStyle(0x333333, 0.9);
-        bg.fillRect(-50, -15, 100, 30);
-      }
+      this.drawTowerButton(container.getAt(0) as Phaser.GameObjects.Graphics, i === this.selectedTowerIndex);
     });
+  }
+
+  private setWallHealth(health: number): void {
+    this.wallHP = Phaser.Math.Clamp(health, 0, this.wallMaxHP);
+    eventBus.emit('wall:damaged', this.wallHP, this.wallMaxHP);
+    this.dungeonUI.refreshVitals();
   }
 
   private updateResources(): void {
     eventBus.emit('resources:update', this.gold, this.crystals);
+    this.dungeonUI.refreshVitals();
   }
 
   private processChestResultInPlace(result: { chestType: string; drops: { type: string; rarity: string; id: string }[] }, challenge: import('../ui/DungeonChallenges').MathChallenge): void {
@@ -1538,111 +2125,65 @@ export class GameScene extends Phaser.Scene {
   }
 
   private showDungeonReward(title: string, lines: string[]): void {
-    const popup = this.add.text(512, 288, `${title}\n\n${lines.join('\n')}`, {
-      fontSize: '14px', color: '#ffcc00', fontFamily: 'monospace',
-      backgroundColor: '#000000cc', padding: { x: 25, y: 18 },
-      align: 'center',
-    }).setOrigin(0.5).setDepth(300);
-
+    const popup = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 93).setDepth(300);
+    const plate = this.add.graphics();
+    drawFrame(plate, -170, -45, 340, 90, retro.amber);
+    const heading = this.add.text(0, -22, title, {
+      fontSize: '16px', color: '#ffcc00', fontFamily: retro.ui, fontStyle: 'bold',
+    }).setOrigin(0.5);
+    const detail = this.add.text(0, 10, lines.join('\n'), {
+      fontSize: '15px', color: retro.ink, fontFamily: retro.code, align: 'center',
+    }).setOrigin(0.5);
+    popup.add([plate, heading, detail]);
     this.time.delayedCall(2500, () => popup.destroy());
   }
 
   private showGameOver(): void {
-    // If boss defeat music is playing, keep it; otherwise stop and play defeat sfx
+    this.gameState = 'game_over';
     if (this.currentMusicKey !== 'music_boss_defeat') {
       this.stopMusic();
       this.playSfx('sfx_defeat', 0.7);
     }
 
-    // Hide all other UI elements
     this.clearPreparationUI();
     this.hideTroopDropdown();
     this.clearPlacementPreview();
-    if (this.menuPanel.isVisible()) this.menuPanel.hide();
     if (this.dungeonUI.isVisible()) this.dungeonUI.hide();
-    if (this.rangeGraphics) this.rangeGraphics.clear();
+    this.rangeGraphics?.clear();
+    this.gameOverContainer?.destroy();
+    this.gameOverContainer = this.createBattleResult(retro.rose, 'La muralla ha caído',
+      `Ronda ${this.currentWaveIndex + 1} de ${this.gridMap.getWaves().length}  /  ${this.waveKills} bajas`);
 
-    this.gameOverContainer = this.add.container(0, 0).setDepth(300);
+    const level = (levelsData[this.currentLevelIndex] as LevelData).name;
+    const x = GAME_WIDTH / 2;
+    const y = GAME_HEIGHT / 2;
+    addRetroButton(this, this.gameOverContainer, x, y + 34, 340, `Reintentar: ${level}`, () => {
+      this.playSfx('sfx_click');
+      this.restartAtLevel(this.currentLevelIndex);
+    }, true);
+    addRetroButton(this, this.gameOverContainer, x, y + 91, 340, 'Volver al primer nivel', () => {
+      this.playSfx('sfx_click');
+      this.restartAtLevel(0);
+    });
+  }
 
-    const overlay = this.add.graphics();
-    overlay.fillStyle(0x000000, 0.6);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.gameOverContainer.add(overlay);
-
-    const title = this.add.text(512, 160, '¡DERROTA!', {
-      fontSize: '36px', color: '#ff2222', fontFamily: 'monospace',
-      align: 'center', stroke: '#660000', strokeThickness: 3,
+  private createBattleResult(accent: number, title: string, subtitle: string): Phaser.GameObjects.Container {
+    const panel = this.add.container(0, 0).setDepth(300);
+    drawBackdrop(this, panel);
+    const x = GAME_WIDTH / 2;
+    const y = GAME_HEIGHT / 2;
+    const frame = this.add.graphics();
+    drawFrame(frame, x - 254, y - 142, 508, 284, accent);
+    const heading = this.add.text(x, y - 88, title, {
+      fontSize: '34px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
+      wordWrap: { width: 460 }, align: 'center',
     }).setOrigin(0.5);
-    this.gameOverContainer.add(title);
-
-    const subtitle = this.add.text(512, 210, 'La muralla ha caído', {
-      fontSize: '16px', color: '#cc8888', fontFamily: 'monospace',
-      align: 'center',
+    const summary = this.add.text(x, y - 40, subtitle, {
+      fontSize: '15px', color: retro.muted, fontFamily: retro.code,
+      wordWrap: { width: 440 }, align: 'center',
     }).setOrigin(0.5);
-    this.gameOverContainer.add(subtitle);
-
-    // Stats
-    const statsStr = `Ronda: ${this.currentWaveIndex + 1}/${this.gridMap.getWaves().length}  |  ☠ ${this.waveKills} eliminados`;
-    const statsText = this.add.text(512, 245, statsStr, {
-      fontSize: '12px', color: '#888888', fontFamily: 'monospace',
-    }).setOrigin(0.5);
-    this.gameOverContainer.add(statsText);
-
-    // Level theme colors for button text
-    const levelData = levelsData[this.currentLevelIndex] as LevelData;
-    const levelName = levelData?.name ?? `Nivel ${this.currentLevelIndex + 1}`;
-    const themeColor = GameScene.LEVEL_NAME_COLORS[this.currentLevelIndex] ?? '#ffffff';
-
-    // Button: Retry current level — shows level name in themed color
-    const retryContainer = this.add.container(512, 310);
-    const retryBg = this.add.graphics();
-    retryBg.fillStyle(0x442211, 0.95);
-    retryBg.fillRoundedRect(-180, -22, 360, 44, 6);
-    retryContainer.add(retryBg);
-
-    const retryLabel = this.add.text(0, -6, '🔄 Reintentar desde', {
-      fontSize: '14px', color: '#cccccc', fontFamily: 'monospace',
-    }).setOrigin(0.5);
-    retryContainer.add(retryLabel);
-
-    const retryName = this.add.text(0, 12, `"${levelName}"`, {
-      fontSize: '16px', color: themeColor, fontFamily: 'monospace', fontStyle: 'bold',
-    }).setOrigin(0.5);
-    retryContainer.add(retryName);
-
-    const retryHit = this.add.rectangle(0, 0, 360, 44).setInteractive().setAlpha(0.01);
-    retryHit.on('pointerover', () => { retryBg.clear(); retryBg.fillStyle(0x663322, 1); retryBg.fillRoundedRect(-180, -22, 360, 44, 6); });
-    retryHit.on('pointerout', () => { retryBg.clear(); retryBg.fillStyle(0x442211, 0.95); retryBg.fillRoundedRect(-180, -22, 360, 44, 6); });
-    retryHit.on('pointerdown', () => { this.playSfx('sfx_click'); this.restartAtLevel(this.currentLevelIndex); });
-    retryContainer.add(retryHit);
-    this.gameOverContainer.add(retryContainer);
-
-    // Button: Restart from level 1
-    const firstLevelName = (levelsData[0] as LevelData)?.name ?? 'Nivel 1';
-    const firstColor = GameScene.LEVEL_NAME_COLORS[0] ?? '#ffffff';
-
-    const restartContainer = this.add.container(512, 390);
-    const restartBg = this.add.graphics();
-    restartBg.fillStyle(0x221144, 0.95);
-    restartBg.fillRoundedRect(-180, -22, 360, 44, 6);
-    restartContainer.add(restartBg);
-
-    const restartLabel = this.add.text(0, -6, '⏮ Comenzar desde', {
-      fontSize: '14px', color: '#cccccc', fontFamily: 'monospace',
-    }).setOrigin(0.5);
-    restartContainer.add(restartLabel);
-
-    const restartName = this.add.text(0, 12, `"${firstLevelName}"`, {
-      fontSize: '16px', color: firstColor, fontFamily: 'monospace', fontStyle: 'bold',
-    }).setOrigin(0.5);
-    restartContainer.add(restartName);
-
-    const restartHit = this.add.rectangle(0, 0, 360, 44).setInteractive().setAlpha(0.01);
-    restartHit.on('pointerover', () => { restartBg.clear(); restartBg.fillStyle(0x332266, 1); restartBg.fillRoundedRect(-180, -22, 360, 44, 6); });
-    restartHit.on('pointerout', () => { restartBg.clear(); restartBg.fillStyle(0x221144, 0.95); restartBg.fillRoundedRect(-180, -22, 360, 44, 6); });
-    restartHit.on('pointerdown', () => { this.playSfx('sfx_click'); this.restartAtLevel(0); });
-    restartContainer.add(restartHit);
-    this.gameOverContainer.add(restartContainer);
+    panel.add([frame, heading, summary]);
+    return panel;
   }
 
   /** Themed colors for each level name in UI */
@@ -1682,7 +2223,6 @@ export class GameScene extends Phaser.Scene {
 
     this.currentLevelIndex = levelIndex;
     this.gold = 1000;
-    if (resetHP) this.wallHP = this.wallMaxHP;
     this.gamePaused = false;
     this.inSubmenu = false;
     // Reset speed and autoplay
@@ -1696,7 +2236,7 @@ export class GameScene extends Phaser.Scene {
     this.updateResources();
     this.updateSpeedBtnVisual();
     this.updateAutoplayBtn();
-    eventBus.emit('wall:damaged', this.wallHP, this.wallMaxHP);
+    this.setWallHealth(resetHP ? this.wallMaxHP : this.wallHP);
     this.enterPreparationPhase(0);
   }
 
@@ -1720,79 +2260,17 @@ export class GameScene extends Phaser.Scene {
       this.updateResources();
     }
 
-    // Clean old victory UI
-    if (this.victoryContainer) {
-      this.victoryContainer.destroy();
-      this.victoryContainer = null;
-    }
+    this.victoryContainer?.destroy();
+    this.victoryContainer = this.createBattleResult(retro.jade,
+      hasNextLevel ? 'Nivel completado' : 'Campaña completada',
+      hasNextLevel ? `${(levelsData[this.currentLevelIndex - 1] as LevelData).name}  /  ${this.waveKills} bajas en la última ronda`
+        : `Has defendido los ${levelsData.length} niveles`);
 
-    this.victoryContainer = this.add.container(0, 0).setDepth(300);
-
-    // Full overlay to block clicks below
-    const overlay = this.add.graphics();
-    overlay.fillStyle(0x000000, 0.75);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    overlay.setInteractive(
-      new Phaser.Geom.Rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT),
-      Phaser.Geom.Rectangle.Contains,
-    );
-    this.victoryContainer.add(overlay);
-
-    const victoryText = this.add.text(GAME_WIDTH / 2, 220, '¡VICTORIA!', {
-      fontSize: '36px', color: '#ffd700', fontFamily: 'monospace',
-      align: 'center', stroke: '#996600', strokeThickness: 3,
-    }).setOrigin(0.5);
-    this.victoryContainer.add(victoryText);
-
-    const subtitleText = this.add.text(GAME_WIDTH / 2, 270, 'Nivel completado', {
-      fontSize: '18px', color: '#e0e0e0', fontFamily: 'monospace',
-      align: 'center',
-    }).setOrigin(0.5);
-    this.victoryContainer.add(subtitleText);
-
-    if (hasNextLevel) {
-      const nextLevelData = levelsData[this.currentLevelIndex] as LevelData;
-      const nextLevelName = nextLevelData?.name ?? `Nivel ${this.currentLevelIndex + 1}`;
-
-      const nextLabel = this.add.text(GAME_WIDTH / 2, 330, `Ir al siguiente nivel:`, {
-        fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
-      }).setOrigin(0.5);
-      this.victoryContainer.add(nextLabel);
-
-      const nextBtn = this.add.text(GAME_WIDTH / 2, 370, `▶ ${nextLevelName}`, {
-        fontSize: '20px', color: '#ffffff', fontFamily: 'monospace',
-        backgroundColor: '#2a5a2a', padding: { x: 24, y: 12 },
-      }).setOrigin(0.5).setInteractive();
-      this.victoryContainer.add(nextBtn);
-
-      this.addHoverEffect(nextBtn, '#8fbc8f');
-      nextBtn.on('pointerdown', () => {
-        this.playSfx('sfx_click');
-        this.restartAtLevel(this.currentLevelIndex, false);
-      });
-    } else {
-      // All levels completed
-      const endText = this.add.text(GAME_WIDTH / 2, 340, '¡Has completado todos los niveles!', {
-        fontSize: '18px', color: '#ffcc00', fontFamily: 'monospace',
-      }).setOrigin(0.5);
-      this.victoryContainer.add(endText);
-
-      const restartBtn = this.add.text(GAME_WIDTH / 2, 400, '⏮ Reiniciar desde el inicio', {
-        fontSize: '16px', color: '#ffffff', fontFamily: 'monospace',
-        backgroundColor: '#442222', padding: { x: 15, y: 8 },
-      }).setOrigin(0.5).setInteractive();
-      this.victoryContainer.add(restartBtn);
-
-      this.addHoverEffect(restartBtn, '#ff8844');
-      restartBtn.on('pointerdown', () => {
-        this.playSfx('sfx_click');
-        if (this.victoryContainer) {
-          this.victoryContainer.destroy();
-          this.victoryContainer = null;
-        }
-        this.restartAtLevel(0);
-      });
-    }
+    const next = hasNextLevel ? `Continuar: ${(levelsData[this.currentLevelIndex] as LevelData).name}` : 'Volver al primer nivel';
+    addRetroButton(this, this.victoryContainer, GAME_WIDTH / 2, GAME_HEIGHT / 2 + 56, 345, next, () => {
+      this.playSfx('sfx_click');
+      this.restartAtLevel(hasNextLevel ? this.currentLevelIndex : 0, !hasNextLevel);
+    }, true);
   }
 
   private cleanAllState(): void {
@@ -1860,6 +2338,7 @@ export class GameScene extends Phaser.Scene {
     this.spawnQueue = [];
     this.currentWaveIndex = 0;
     this.towerTypeLevels.clear();
+    this.renderer3d.clearEntities();
   }
 
   // ---- Tower Upgrade System ----
@@ -1868,6 +2347,17 @@ export class GameScene extends Phaser.Scene {
 
   private getTowerTypeLevel(typeId: string): number {
     return this.towerTypeLevels.get(typeId) ?? 1;
+  }
+
+  private applyTowerTypeLevel(typeId: string, level: number): void {
+    this.towerTypeLevels.set(typeId, level);
+    for (const tower of this.defenseSystem.getTowers()) {
+      if (tower.data.id !== typeId) continue;
+      tower.level = level;
+      if (tower.sprite) {
+        this.applyTowerLevelVisual(tower.sprite, level, tower.data.id);
+      }
+    }
   }
 
   private showUpgradeUI(): void {
@@ -1892,36 +2382,25 @@ export class GameScene extends Phaser.Scene {
     const types = Array.from(typeGroups.entries());
 
     const container = this.add.container(0, 0).setDepth(260);
-    const overlay = this.add.graphics();
-    overlay.fillStyle(0x000000, 0.85);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    container.add(overlay);
-
-    const title = this.add.text(512, 40, 'Mejorar Torres', {
-      fontSize: '22px', color: '#ffcc00', fontFamily: 'monospace',
+    drawBackdrop(this, container);
+    const center = GAME_WIDTH / 2;
+    const title = this.add.text(center, 42, 'Mejorar torres', {
+      fontSize: '28px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
     }).setOrigin(0.5);
-    container.add(title);
-
-    const subtitle = this.add.text(512, 68, 'La mejora se aplica a TODAS las torres de ese tipo', {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
+    const subtitle = this.add.text(center, 76, `Oro disponible: ${this.gold}  /  La mejora se aplica a todas las torres del tipo elegido`, {
+      fontSize: '14px', color: retro.muted, fontFamily: retro.ui,
+      wordWrap: { width: GAME_WIDTH - 40 }, align: 'center',
     }).setOrigin(0.5);
-    container.add(subtitle);
-
-    const closeBtn = this.add.text(512, 520, '[ Cerrar ]', {
-      fontSize: '16px', color: '#aaaaaa', fontFamily: 'monospace',
-    }).setOrigin(0.5).setInteractive();
-    closeBtn.on('pointerover', () => closeBtn.setStroke('#ffff44', 2));
-    closeBtn.on('pointerout', () => closeBtn.setStroke('', 0));
-    closeBtn.on('pointerdown', () => {
+    container.add([title, subtitle]);
+    addRetroButton(this, container, center, GAME_HEIGHT - 38, 180, 'Volver', () => {
       container.destroy();
       this.inSubmenu = false;
       eventBus.emit('game:resume');
     });
-    container.add(closeBtn);
 
-    const cols = types.length;
-    const spacing = 230;
-    const startX = 512 - ((cols - 1) * spacing) / 2;
+    const cardW = Math.min(214, Math.floor((GAME_WIDTH - 48 - (types.length - 1) * 12) / types.length));
+    const spacing = cardW + 12;
+    const startX = center - (types.length - 1) * spacing / 2;
 
     types.forEach(([typeId, group], i) => {
       const tx = startX + i * spacing;
@@ -1934,10 +2413,7 @@ export class GameScene extends Phaser.Scene {
       const nextSpd = group.data.attackSpeed * (1 + level * 0.05);
 
       const card = this.add.graphics();
-      card.fillStyle(0x222244, 0.95);
-      card.fillRect(tx - 100, ty, 200, 280);
-      card.lineStyle(2, 0x6666aa);
-      card.strokeRect(tx - 100, ty, 200, 280);
+      drawFrame(card, tx - cardW / 2, ty, cardW, 280, retro.amber);
       container.add(card);
 
       const lvKey = `${typeId}_lv${Math.min(level, GameScene.MAX_TOWER_LEVELS)}`;
@@ -1955,16 +2431,16 @@ export class GameScene extends Phaser.Scene {
         `Rango: ${group.data.range}`,
         group.data.description,
       ].join('\n'), {
-        fontSize: '14px', color: '#cccccc', fontFamily: 'monospace',
-        align: 'center', wordWrap: { width: 180 },
+        fontSize: '14px', color: retro.ink, fontFamily: retro.ui,
+        align: 'center', wordWrap: { width: cardW - 20 },
       }).setOrigin(0.5, 0);
       container.add(info);
 
       const canAfford = this.gold >= upgradeCost;
-      const btnColor = canAfford ? '#44aa44' : '#664444';
-      const upgradeBtn = this.add.text(tx, ty + 250, `⬆ Mejorar ($${upgradeCost})`, {
+      const btnColor = canAfford ? '#375735' : '#3a3031';
+      const upgradeBtn = this.add.text(tx, ty + 250, `Mejorar · ${upgradeCost} oro`, {
         fontSize: '13px', color: canAfford ? '#ffffff' : '#888888',
-        fontFamily: 'monospace', backgroundColor: btnColor,
+        fontFamily: PIXEL_FONT, backgroundColor: btnColor,
         padding: { x: 10, y: 6 },
       }).setOrigin(0.5).setInteractive();
 
@@ -1973,16 +2449,8 @@ export class GameScene extends Phaser.Scene {
         if (this.gold >= upgradeCost) {
           this.gold -= upgradeCost;
           const newLevel = level + 1;
-          this.towerTypeLevels.set(typeId, newLevel);
-          // Apply level to ALL towers of this type + update visuals
-          for (const tower of this.defenseSystem.getTowers()) {
-            if (tower.data.id === typeId) {
-              tower.level = newLevel;
-              if (tower.sprite) {
-                this.applyTowerLevelVisual(tower.sprite, newLevel, tower.data.id);
-              }
-            }
-          }
+          this.applyTowerTypeLevel(typeId, newLevel);
+          this.broadcastOnlineAction({ type: 'upgrade_tower', towerId: typeId, level: newLevel });
           this.updateResources();
           SoundFX.towerUpgrade();
           container.destroy();
@@ -1999,6 +2467,10 @@ export class GameScene extends Phaser.Scene {
 
   // ---- Preparation Phase ----
   private enterPreparationPhase(waveIndex: number): void {
+    if (this.startWaveBtn) {
+      this.startWaveBtn.destroy();
+      this.startWaveBtn = null;
+    }
     this.gameState = 'preparing';
     this.currentWaveIndex = waveIndex;
     this.playMusic('music_menu');
@@ -2011,30 +2483,21 @@ export class GameScene extends Phaser.Scene {
     this.hud.setWaveEnemies(this.buildWaveEnemyCounts(wave.enemies));
 
     // Start wave button — top bar, between round info and wall HP
-    const swBtnLabel = IS_MOBILE ? '⚔ INICIAR' : '⚔ INICIAR RONDA [ESPACIO]';
-    const swBtnX = IS_MOBILE ? GAME_WIDTH / 2 : MAP_OFFSET_X + 512;
-    const swBtnY = IS_MOBILE ? MAP_OFFSET_Y + MAP_HEIGHT + 4 : 10;
-    this.startWaveBtn = this.add.text(swBtnX, swBtnY, swBtnLabel, {
-      fontSize: IS_MOBILE ? '16px' : '13px', color: '#e0e0e0', fontFamily: 'monospace',
-      backgroundColor: '#2a5a2a', padding: IS_MOBILE ? { x: 18, y: 10 } : { x: 12, y: 6 },
-    }).setOrigin(0.5, 0).setDepth(250).setInteractive().setAlpha(0);
-    // Fade in animation
-    this.tweens.add({ targets: this.startWaveBtn, alpha: 1, duration: 300 });
-
-    this.startWaveBtn.on('pointerdown', () => {
-      if (this.gameState !== 'preparing') return;
+    this.startWaveBtn = this.addHudButton(HUD_WAVE_X, 'Iniciar ronda', () => {
+      if (this.gameState !== 'preparing' || this.menuPanel.isVisible()) return;
       this.playSfx('sfx_click');
       this.startWave(this.currentWaveIndex);
-    });
-    this.addHoverEffect(this.startWaveBtn, '#8fbc8f');
+    }, true);
 
     this.updateResources();
 
     // Show shortcut hint on first wave
-    if (waveIndex === 0 && this.currentLevelIndex === 0) {
-      const hint = this.add.text(MAP_OFFSET_X + 512, 50, 'Atajos: 1-4 Torres | A Auto | S Velocidad | Click-der Vender torre', {
-        fontSize: '9px', color: '#666688', fontFamily: 'monospace',
-      }).setOrigin(0.5, 0).setDepth(250);
+    if (!IS_MOBILE && waveIndex === 0 && this.currentLevelIndex === 0) {
+      const hint = this.add.text(MAP_OFFSET_X + MAP_WIDTH / 2, MAP_OFFSET_Y + 8,
+        '1–4: torres  /  C: cámara  /  Espacio: iniciar ronda', {
+        fontSize: '12px', color: retro.muted, fontFamily: PIXEL_FONT,
+        backgroundColor: '#111122', padding: { x: 8, y: 4 },
+      }).setOrigin(0.5, 0).setDepth(170);
       this.time.delayedCall(8000, () => {
         this.tweens.add({ targets: hint, alpha: 0, duration: 1000, onComplete: () => hint.destroy() });
       });
@@ -2061,51 +2524,32 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateAutoplayBtn(): void {
-    if (IS_MOBILE) return; // autoplay hidden on mobile (no space in compact HUD)
-    if (this.autoplayBtn) {
-      this.autoplayBtn.destroy();
-      this.autoplayBtn = null;
-    }
-    const label = this.autoplay ? '▶▶ AUTO: ON' : '▶▶ AUTO: OFF';
-    const bgColor = this.autoplay ? '#2a5a2a' : '#333333';
-    const textColor = this.autoplay ? '#8fbc8f' : '#888888';
-
-    this.autoplayBtn = this.add.text(MAP_OFFSET_X + 512, 32, label, {
-      fontSize: '11px', color: textColor, fontFamily: 'monospace',
-      backgroundColor: bgColor, padding: { x: 8, y: 3 },
-    }).setOrigin(0.5, 0).setDepth(250).setInteractive();
-
-    this.autoplayBtn.on('pointerdown', () => {
+    this.autoplayBtn ??= this.addHudButton(HUD_AUTO_X, 'Auto', () => {
+      if (this.gamePaused || this.inSubmenu || this.menuPanel.isVisible()) return;
       this.autoplay = !this.autoplay;
       this.playSfx('sfx_click');
       this.updateAutoplayBtn();
     });
-
-    this.autoplayBtn.on('pointerover', () => {
-      this.autoplayBtn?.setStroke('#ffffff', 2);
-    });
-    this.autoplayBtn.on('pointerout', () => {
-      this.autoplayBtn?.setStroke('', 0);
-    });
+    this.autoplayBtn.setText(this.autoplay ? 'Auto: sí' : 'Auto: no');
+    this.autoplayBtn.setColor(this.autoplay ? '#88ee77' : retro.ink);
   }
 
   // ---- Range Toggle ----
   private createRangeToggleButton(): void {
-    const touch = this.isTouch();
-    const bw = IS_MOBILE ? 60 : (touch ? 110 : 100);
-    const bh = IS_MOBILE ? 42 : (touch ? 36 : 24);
-    // Mobile: slot 8 → centre 720. Desktop: unchanged.
-    const cx = IS_MOBILE ? 720 : ((touch ? 910 : 900) + MAP_OFFSET_X);
+    const bw = IS_MOBILE ? 108 : 112;
+    const bh = IS_MOBILE ? 40 : 34;
+    const cx = IS_MOBILE ? 722 : MAP_OFFSET_X + 900;
     const cy = BOTTOM_BAR_Y;
     const cont = this.add.container(cx, cy).setDepth(100);
+    this.rangeButtonContainer = cont;
 
     const bg = this.add.graphics();
-    bg.fillStyle(0x333333, 0.9);
+    bg.fillStyle(retro.button);
     bg.fillRect(-bw / 2, -bh / 2, bw, bh);
     cont.add(bg);
 
-    this.rangeToggleBtn = this.add.text(0, 0, '◎ Rangos: OFF', {
-      fontSize: IS_MOBILE ? '13px' : (touch ? '11px' : '11px'), color: '#aaaaaa', fontFamily: 'monospace',
+    this.rangeToggleBtn = this.add.text(0, 0, 'Rangos: no', {
+      fontSize: IS_MOBILE ? '14px' : '13px', color: retro.ink, fontFamily: PIXEL_FONT,
     }).setOrigin(0.5);
     cont.add(this.rangeToggleBtn);
 
@@ -2123,8 +2567,8 @@ export class GameScene extends Phaser.Scene {
       this.playSfx('sfx_click');
       this.showRanges = !this.showRanges;
       if (this.rangeToggleBtn) {
-        this.rangeToggleBtn.setText(this.showRanges ? '◎ Rangos: ON' : '◎ Rangos: OFF');
-        this.rangeToggleBtn.setColor(this.showRanges ? '#44ff44' : '#aaaaaa');
+        this.rangeToggleBtn.setText(this.showRanges ? 'Rangos: sí' : 'Rangos: no');
+        this.rangeToggleBtn.setColor(this.showRanges ? '#88ee77' : retro.ink);
       }
       if (!this.showRanges && this.rangeGraphics) {
         this.rangeGraphics.clear();
@@ -2139,22 +2583,21 @@ export class GameScene extends Phaser.Scene {
   private speedBorder: Phaser.GameObjects.Graphics | null = null;
 
   private createSpeedButton(): void {
-    const touch = this.isTouch();
-    const bw = IS_MOBILE ? 60 : (touch ? 90 : 80);
-    const bh = IS_MOBILE ? 42 : (touch ? 36 : 24);
-    // Mobile: slot 7 → centre 624. Desktop: unchanged.
-    const cx = IS_MOBILE ? 624 : ((touch ? 800 : 790) + MAP_OFFSET_X);
+    const bw = IS_MOBILE ? 96 : 100;
+    const bh = IS_MOBILE ? 40 : 34;
+    const cx = IS_MOBILE ? 618 : MAP_OFFSET_X + 775;
     const cy = BOTTOM_BAR_Y;
     const cont = this.add.container(cx, cy).setDepth(100);
+    this.speedButtonContainer = cont;
 
     this.speedBtnSize = { w: bw, h: bh };
     this.speedBg = this.add.graphics();
-    this.speedBg.fillStyle(0x333333, 0.9);
-    this.speedBg.fillRect(-bw / 2, -bh / 2, bw, bh);
+    this.speedBg.fillStyle(retro.button);
+    this.speedBg.fillRoundedRect(-bw / 2, -bh / 2, bw, bh, 5);
     cont.add(this.speedBg);
 
-    this.speedBtn = this.add.text(0, 0, '>>> x1', {
-      fontSize: '14px', color: '#aaaaaa', fontFamily: 'monospace',
+    this.speedBtn = this.add.text(0, 0, 'Vel. ×1', {
+      fontSize: '14px', color: retro.ink, fontFamily: retro.ui,
     }).setOrigin(0.5);
     cont.add(this.speedBtn);
 
@@ -2172,9 +2615,9 @@ export class GameScene extends Phaser.Scene {
     hit.on('pointerout', () => { this.speedBorder?.clear(); });
     hit.on('pointerdown', () => {
       if (this.menuPanel.isVisible()) return;
+      if (this.onlineRole === 'attacker') return;
       this.playSfx('sfx_click');
-      this.speedMultiplier = this.speedMultiplier === 1 ? 3 : 1;
-      this.updateSpeedBtnVisual();
+      this.setSpeedMultiplier(this.speedMultiplier === 1 ? 3 : 1, true);
     });
     cont.add(hit);
     this.bottomBarContainers.push(cont);
@@ -2182,21 +2625,29 @@ export class GameScene extends Phaser.Scene {
 
   private speedBtnSize = { w: 80, h: 24 };
 
+  private setSpeedMultiplier(speed: 1 | 3, broadcast: boolean): void {
+    this.speedMultiplier = speed;
+    this.updateSpeedBtnVisual();
+    if (broadcast && this.onlineRole === 'defender') {
+      this.broadcastOnlineAction({ type: 'set_speed', speed });
+    }
+  }
+
   private updateSpeedBtnVisual(): void {
     const bw = this.speedBtnSize.w;
     const bh = this.speedBtnSize.h;
     if (this.speedBtn && this.speedBg) {
       this.speedBg.clear();
       if (this.speedMultiplier === 3) {
-        this.speedBtn.setText('>>> x3');
+        this.speedBtn.setText('Vel. ×3');
         this.speedBtn.setColor('#ff8844');
         this.speedBg.fillStyle(0x553311, 0.9);
       } else {
-        this.speedBtn.setText('>>> x1');
-        this.speedBtn.setColor('#aaaaaa');
-        this.speedBg.fillStyle(0x333333, 0.9);
+        this.speedBtn.setText('Vel. ×1');
+        this.speedBtn.setColor(retro.ink);
+        this.speedBg.fillStyle(retro.button);
       }
-      this.speedBg.fillRect(-bw / 2, -bh / 2, bw, bh);
+      this.speedBg.fillRoundedRect(-bw / 2, -bh / 2, bw, bh, 5);
     }
   }
 
@@ -2262,13 +2713,12 @@ export class GameScene extends Phaser.Scene {
 
   // ---- Troop UI & Rendering ----
   private createTroopButton(): void {
-    const touch = this.isTouch();
-    const btnW = IS_MOBILE ? 60 : (touch ? 110 : 100);
-    const btnH = IS_MOBILE ? 42 : (touch ? 36 : 30);
-    // Mobile: 2nd slot (centre x=144). Desktop: left of tower buttons.
-    const btnX = IS_MOBILE ? 144 : MAP_OFFSET_X + 70;
+    const btnW = IS_MOBILE ? 104 : 110;
+    const btnH = IS_MOBILE ? 40 : 34;
+    const btnX = IS_MOBILE ? 68 : MAP_OFFSET_X + 70;
     const btnY = BOTTOM_BAR_Y;
     const container = this.add.container(btnX, btnY).setDepth(100);
+    this.troopButtonContainer = container;
 
     const bg = this.add.graphics();
     bg.fillStyle(0x335533, 0.9);
@@ -2278,7 +2728,7 @@ export class GameScene extends Phaser.Scene {
     container.add(bg);
 
     const txt = this.add.text(0, 0, '⚔ Tropas', {
-      fontSize: IS_MOBILE ? '14px' : (touch ? '12px' : '11px'), color: '#b8d4b8', fontFamily: 'monospace',
+      fontSize: IS_MOBILE ? '15px' : '13px', color: '#cde9d9', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5);
     container.add(txt);
 
@@ -2315,12 +2765,259 @@ export class GameScene extends Phaser.Scene {
     this.bottomBarContainers.push(container);
   }
 
+  private createEnemySpawnButton(): void {
+    this.hideDefenderControlsForAttacker();
+    const touch = this.isTouch();
+    const btnW = IS_MOBILE ? 84 : (touch ? 130 : 118);
+    const btnH = IS_MOBILE ? 42 : (touch ? 36 : 30);
+    const btnX = IS_MOBILE ? 144 : MAP_OFFSET_X + 70;
+    const btnY = BOTTOM_BAR_Y;
+    const container = this.add.container(btnX, btnY).setDepth(100);
+
+    const bg = this.add.graphics();
+    bg.fillStyle(0x553333, 0.94);
+    bg.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
+    bg.lineStyle(1, 0xaa5555);
+    bg.strokeRect(-btnW / 2, -btnH / 2, btnW, btnH);
+    container.add(bg);
+
+    const txt = this.add.text(0, 0, 'Monstruos', {
+      fontSize: IS_MOBILE ? '13px' : '11px', color: '#ffd0d0', fontFamily: PIXEL_FONT,
+    }).setOrigin(0.5);
+    container.add(txt);
+
+    const border = this.add.graphics();
+    container.add(border);
+
+    const hit = this.add.rectangle(0, 0, btnW, btnH).setInteractive().setAlpha(0.01);
+    hit.on('pointerover', () => {
+      border.clear();
+      border.lineStyle(2, 0xff7777);
+      border.strokeRect(-btnW / 2, -btnH / 2, btnW, btnH);
+    });
+    hit.on('pointerout', () => border.clear());
+    hit.on('pointerdown', () => {
+      if (this.enemyDropdownContainer) this.hideEnemyDropdown();
+      else this.showEnemyDropdown();
+    });
+    container.add(hit);
+  }
+
+  private hideDefenderControlsForAttacker(): void {
+    this.menuBtn?.setVisible(false);
+    this.autoplayBtn?.setVisible(false);
+    this.speedButtonContainer?.setVisible(false);
+    this.rangeButtonContainer?.setVisible(false);
+    this.troopButtonContainer?.setVisible(false);
+    this.troopSidePanel.hide();
+    for (const btn of this.towerButtons) btn.setVisible(false);
+    this.selectedTowerIndex = -1;
+    this.selectedCharacterId = null;
+    this.updateTowerButtonHighlights();
+    this.hideTroopDropdown();
+  }
+
+  private showEnemyDropdown(): void {
+    this.hideEnemyDropdown();
+    const enemies = Array.from(this.enemyDB.values()).slice(0, 8);
+    if (enemies.length === 0) return;
+
+    const PAGE_SIZE = 6;
+    const totalPages = Math.ceil(enemies.length / PAGE_SIZE);
+    this.enemyDropdownPage = Phaser.Math.Clamp(this.enemyDropdownPage, 0, totalPages - 1);
+    const pageItems = enemies.slice(this.enemyDropdownPage * PAGE_SIZE, this.enemyDropdownPage * PAGE_SIZE + PAGE_SIZE);
+    const hasPrevPage = this.enemyDropdownPage > 0;
+    const hasNextPage = this.enemyDropdownPage < totalPages - 1;
+
+    this.enemyDropdownContainer = this.add.container(0, 0).setDepth(150);
+
+    const itemH = 34;
+    const dropW = 218;
+    const arrowH = 24;
+    const dropH = pageItems.length * itemH + 10 + (hasPrevPage ? arrowH : 0) + (hasNextPage ? arrowH : 0);
+    const dropX = MAP_OFFSET_X + 20;
+    const dropY = MAP_OFFSET_Y + MAP_HEIGHT - dropH - 4;
+
+    const bg = this.add.graphics();
+    bg.fillStyle(0x2a1212, 0.96);
+    bg.fillRect(dropX, dropY, dropW, dropH);
+    bg.lineStyle(2, 0xaa5555);
+    bg.strokeRect(dropX, dropY, dropW, dropH);
+    this.enemyDropdownContainer.add(bg);
+
+    let currentY = dropY;
+    if (hasPrevPage) {
+      this.addEnemyPageButton(dropX, currentY, dropW, arrowH, `▲ Pag ${this.enemyDropdownPage}/${totalPages}`, () => {
+        this.enemyDropdownPage--;
+        this.showEnemyDropdown();
+      });
+      currentY += arrowH;
+    }
+
+    pageItems.forEach((enemy, i) => {
+      const iy = currentY + 5 + i * itemH;
+      const rowBg = this.add.graphics();
+      rowBg.fillStyle(enemy.isAerial ? 0x1b3146 : 0x3a2216, 0.9);
+      rowBg.fillRect(dropX + 2, iy, dropW - 4, itemH - 2);
+      this.enemyDropdownContainer!.add(rowBg);
+
+      const spriteKey = this.textures.exists(enemy.id) ? enemy.id : 'character-placeholder';
+      const icon = this.add.sprite(dropX + 18, iy + itemH / 2, spriteKey).setScale(0.58).setDepth(151);
+      this.enemyDropdownContainer!.add(icon);
+
+      const name = this.add.text(dropX + 36, iy + 4, enemy.name, {
+        fontSize: '12px', color: '#ffd0d0', fontFamily: PIXEL_FONT,
+      });
+      this.enemyDropdownContainer!.add(name);
+
+      const type = enemy.isAerial ? 'Aereo' : 'Tierra';
+      const info = this.add.text(dropX + 36, iy + 17, `${type} HP:${enemy.hp} VEL:${enemy.moveSpeed}`, {
+        fontSize: '8px', color: '#c99797', fontFamily: PIXEL_FONT,
+      });
+      this.enemyDropdownContainer!.add(info);
+
+      const hit = this.add.rectangle(dropX + dropW / 2, iy + itemH / 2, dropW - 4, itemH - 2)
+        .setInteractive().setAlpha(0.01);
+      hit.on('pointerover', () => {
+        rowBg.clear();
+        rowBg.fillStyle(0x663333, 0.95);
+        rowBg.fillRect(dropX + 2, iy, dropW - 4, itemH - 2);
+      });
+      hit.on('pointerout', () => {
+        rowBg.clear();
+        rowBg.fillStyle(enemy.isAerial ? 0x1b3146 : 0x3a2216, 0.9);
+        rowBg.fillRect(dropX + 2, iy, dropW - 4, itemH - 2);
+      });
+      hit.on('pointerdown', () => {
+        const action: OnlineAction = { type: 'spawn_enemy', enemyId: enemy.id };
+        this.applyOnlineAction(action, true);
+        this.broadcastOnlineAction(action);
+        this.hideEnemyDropdown();
+      });
+      this.enemyDropdownContainer!.add(hit);
+    });
+
+    if (hasNextPage) {
+      const arrowY = currentY + 5 + pageItems.length * itemH;
+      this.addEnemyPageButton(dropX, arrowY, dropW, arrowH, `▼ Pag ${this.enemyDropdownPage + 2}/${totalPages}`, () => {
+        this.enemyDropdownPage++;
+        this.showEnemyDropdown();
+      });
+    }
+  }
+
+  private addEnemyPageButton(dropX: number, y: number, dropW: number, arrowH: number, label: string, onClick: () => void): void {
+    if (!this.enemyDropdownContainer) return;
+    const arrowBg = this.add.graphics();
+    arrowBg.fillStyle(0x3a2020, 0.95);
+    arrowBg.fillRect(dropX + 2, y + 2, dropW - 4, arrowH - 2);
+    this.enemyDropdownContainer.add(arrowBg);
+
+    const arrowText = this.add.text(dropX + dropW / 2, y + arrowH / 2, label, {
+      fontSize: '13px', color: '#ff9999', fontFamily: PIXEL_FONT,
+    }).setOrigin(0.5);
+    this.enemyDropdownContainer.add(arrowText);
+
+    const arrowHit = this.add.rectangle(dropX + dropW / 2, y + arrowH / 2, dropW - 4, arrowH)
+      .setInteractive().setAlpha(0.01);
+    arrowHit.on('pointerdown', onClick);
+    this.enemyDropdownContainer.add(arrowHit);
+  }
+
+  private hideEnemyDropdown(): void {
+    this.enemyDropdownContainer?.destroy();
+    this.enemyDropdownContainer = null;
+  }
+
+  private createEnemySidePanel(): void {
+    this.enemySidePanel?.destroy();
+    this.enemySidePanel = this.add.container(0, 0).setDepth(99);
+    this.enemySidePanelElapsed = 999;
+    this.updateEnemySidePanel(0);
+  }
+
+  private updateEnemySidePanel(delta: number): void {
+    if (this.onlineRole !== 'attacker' || !this.enemySidePanel) return;
+    this.enemySidePanelElapsed += delta;
+    if (this.enemySidePanelElapsed < 250) return;
+    this.enemySidePanelElapsed = 0;
+    this.enemySidePanel.removeAll(true);
+
+    const panelW = MAP_OFFSET_X - 4;
+    const panelX = 2;
+    const panelY = MAP_OFFSET_Y;
+    const panelH = MAP_HEIGHT;
+
+    const bg = this.add.graphics();
+    bg.fillStyle(0x160b12, 0.9);
+    bg.fillRect(panelX, panelY, panelW, panelH);
+    bg.lineStyle(1, 0x553333);
+    bg.strokeRect(panelX, panelY, panelW, panelH);
+    this.enemySidePanel.add(bg);
+
+    const title = this.add.text(panelX + panelW / 2, panelY + 8, 'MONSTRUOS', {
+      fontSize: '10px', color: '#cc8888', fontFamily: PIXEL_FONT, fontStyle: 'bold',
+    }).setOrigin(0.5, 0);
+    this.enemySidePanel.add(title);
+
+    const enemies = this.activeEnemies.filter(enemy => enemy.currentHP > 0).slice(0, 10);
+    if (enemies.length === 0) {
+      const empty = this.add.text(panelX + panelW / 2, panelY + panelH / 2, 'Sin monstruos\ninvocados', {
+        fontSize: '10px', color: '#6f5555', fontFamily: PIXEL_FONT, align: 'center',
+      }).setOrigin(0.5);
+      this.enemySidePanel.add(empty);
+      return;
+    }
+
+    enemies.forEach((enemy, i) => {
+      const rowX = panelX + 8;
+      const rowY = panelY + 28 + i * 48;
+      const rowW = panelW - 16;
+      const rowH = 40;
+      const pct = Math.max(0, enemy.currentHP / enemy.data.hp);
+
+      const rowBg = this.add.graphics();
+      rowBg.fillStyle(0x321818, 0.85);
+      rowBg.fillRect(rowX, rowY, rowW, rowH);
+      rowBg.lineStyle(1, enemy.data.isAerial ? 0x5577aa : 0xaa5555, 0.7);
+      rowBg.strokeRect(rowX, rowY, rowW, rowH);
+      this.enemySidePanel!.add(rowBg);
+
+      const spriteKey = this.textures.exists(enemy.data.id) ? enemy.data.id : 'character-placeholder';
+      const icon = this.add.sprite(rowX + 17, rowY + rowH / 2, spriteKey).setScale(0.56);
+      this.enemySidePanel!.add(icon);
+
+      const name = this.add.text(rowX + 34, rowY + 5, enemy.data.name.slice(0, 14), {
+        fontSize: '10px', color: '#ffd0d0', fontFamily: PIXEL_FONT,
+      });
+      this.enemySidePanel!.add(name);
+
+      const hpText = this.add.text(rowX + 34, rowY + 18, `${Math.ceil(enemy.currentHP)}/${enemy.data.hp}`, {
+        fontSize: '9px', color: '#c99797', fontFamily: PIXEL_FONT,
+      });
+      this.enemySidePanel!.add(hpText);
+
+      const hpBg = this.add.graphics();
+      hpBg.fillStyle(0x111111, 0.9);
+      hpBg.fillRect(rowX + 34, rowY + 31, rowW - 42, 5);
+      hpBg.fillStyle(pct > 0.5 ? 0x55cc55 : pct > 0.25 ? 0xffaa33 : 0xff4444, 0.95);
+      hpBg.fillRect(rowX + 34, rowY + 31, (rowW - 42) * pct, 5);
+      this.enemySidePanel!.add(hpBg);
+
+      const hit = this.add.rectangle(rowX + rowW / 2, rowY + rowH / 2, rowW, rowH).setInteractive().setAlpha(0.01);
+      hit.on('pointerdown', () => {
+        this.fpvCandidate = { kind: 'enemy', id: enemy.id };
+        this.showCameraNotice(`📷 ${enemy.data.name} — pulsa C para ver en primera persona`);
+      });
+      this.enemySidePanel!.add(hit);
+    });
+  }
+
   // ── Mobile-only: delete/sell mode button (slot 8, centre x=830) ──────────────
   private createDeleteModeButton(): void {
-    const bw = 60;
-    const bh = 42;
-    // Slot 9 → centre 816
-    const cx = 816;
+    const bw = 100;
+    const bh = 40;
+    const cx = 832;
     const cy = BOTTOM_BAR_Y;
 
     const cont = this.add.container(cx, cy).setDepth(100);
@@ -2330,8 +3027,8 @@ export class GameScene extends Phaser.Scene {
     bg.fillRect(-bw / 2, -bh / 2, bw, bh);
     cont.add(bg);
 
-    this.deleteModeText = this.add.text(0, 0, '🗑 Borrar', {
-      fontSize: '13px', color: '#cc6666', fontFamily: 'monospace',
+    this.deleteModeText = this.add.text(0, 0, 'Vender', {
+      fontSize: '13px', color: '#cc6666', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5);
     cont.add(this.deleteModeText);
 
@@ -2416,7 +3113,7 @@ export class GameScene extends Phaser.Scene {
       this.troopDropdownContainer.add(arrowBg);
 
       const arrowText = this.add.text(dropX + dropW / 2, currentY + arrowH / 2, `▲ Pag ${this.troopDropdownPage}/${totalPages}`, {
-        fontSize: '14px', color: '#88ff88', fontFamily: 'monospace',
+        fontSize: '14px', color: '#88ff88', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5);
       this.troopDropdownContainer.add(arrowText);
 
@@ -2467,7 +3164,7 @@ export class GameScene extends Phaser.Scene {
       // Name
       const nameColor = placed ? '#555555' : isMelee ? '#ffcc88' : '#ccffcc';
       const name = this.add.text(dropX + 36, iy + 4, char.data.name, {
-        fontSize: '13px', color: nameColor, fontFamily: 'monospace',
+        fontSize: '13px', color: nameColor, fontFamily: PIXEL_FONT,
       });
       this.troopDropdownContainer!.add(name);
 
@@ -2475,7 +3172,7 @@ export class GameScene extends Phaser.Scene {
       const typeLabel = char.data.type === 'ground' ? 'Tierra' : char.data.type === 'aerial' ? 'Aereo' : char.data.type === 'support' ? 'Soporte' : 'Cmdr';
       const infoColor = placed ? '#444444' : isMelee ? '#aa8855' : '#88aa88';
       const info = this.add.text(dropX + 36, iy + 16, `Nv${char.level} ${typeLabel} ATK:${stats.attack} RNG:${stats.range}`, {
-        fontSize: '7px', color: infoColor, fontFamily: 'monospace',
+        fontSize: '7px', color: infoColor, fontFamily: PIXEL_FONT,
       });
       this.troopDropdownContainer!.add(info);
 
@@ -2483,14 +3180,14 @@ export class GameScene extends Phaser.Scene {
       const weaponIcon = isMelee ? '⚔' : '🏹';
       const weaponColor = placed ? '#444444' : isMelee ? '#ff9944' : '#44ff88';
       const weapon = this.add.text(dropX + dropW - 18, iy + itemH / 2, weaponIcon, {
-        fontSize: '12px', color: weaponColor, fontFamily: 'monospace',
+        fontSize: '12px', color: weaponColor, fontFamily: PIXEL_FONT,
       }).setOrigin(0.5);
       this.troopDropdownContainer!.add(weapon);
 
       // Placed indicator (shift left to not overlap weapon icon)
       if (placed) {
         const check = this.add.text(dropX + dropW - 36, iy + itemH / 2, '✓', {
-          fontSize: '14px', color: '#44aa44', fontFamily: 'monospace',
+          fontSize: '14px', color: '#44aa44', fontFamily: PIXEL_FONT,
         }).setOrigin(0.5);
         this.troopDropdownContainer!.add(check);
       }
@@ -2539,7 +3236,7 @@ export class GameScene extends Phaser.Scene {
       this.troopDropdownContainer.add(arrowBg);
 
       const arrowText = this.add.text(dropX + dropW / 2, arrowY + arrowH / 2, `▼ Pag ${this.troopDropdownPage + 2}/${totalPages}`, {
-        fontSize: '14px', color: '#88ff88', fontFamily: 'monospace',
+        fontSize: '14px', color: '#88ff88', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5);
       this.troopDropdownContainer.add(arrowText);
 
@@ -2628,7 +3325,7 @@ export class GameScene extends Phaser.Scene {
     // Name header
     const nameColor = isMelee ? '#ffcc88' : '#ccffcc';
     const nameText = this.add.text(tooltipX + tooltipW / 2, tooltipY + spriteAreaH + padding, char.data.name, {
-      fontSize: '14px', color: nameColor, fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize: '14px', color: nameColor, fontFamily: PIXEL_FONT, fontStyle: 'bold',
     }).setOrigin(0.5, 0);
     this.troopTooltip.add(nameText);
 
@@ -2636,11 +3333,11 @@ export class GameScene extends Phaser.Scene {
     let sy = tooltipY + spriteAreaH + padding + nameAreaH + 2;
     for (const [icon, label, value] of statRows) {
       const iconText = this.add.text(tooltipX + 6, sy, icon, {
-        fontSize: '13px', fontFamily: 'monospace',
+        fontSize: '13px', fontFamily: PIXEL_FONT,
       });
       this.troopTooltip.add(iconText);
       const statText = this.add.text(tooltipX + 22, sy + 1, `${label}: ${value}`, {
-        fontSize: '12px', color: '#cccccc', fontFamily: 'monospace',
+        fontSize: '12px', color: '#cccccc', fontFamily: PIXEL_FONT,
       });
       this.troopTooltip.add(statText);
       sy += lineH;
@@ -2650,11 +3347,11 @@ export class GameScene extends Phaser.Scene {
     if (passive) {
       sy += 2;
       const passiveText = this.add.text(tooltipX + 6, sy, `✨ ${passive.name}`, {
-        fontSize: '12px', color: '#ffdd88', fontFamily: 'monospace',
+        fontSize: '12px', color: '#ffdd88', fontFamily: PIXEL_FONT,
       });
       this.troopTooltip.add(passiveText);
       const passiveDesc = this.add.text(tooltipX + 6, sy + 12, passive.description, {
-        fontSize: '8px', color: '#999999', fontFamily: 'monospace',
+        fontSize: '8px', color: '#999999', fontFamily: PIXEL_FONT,
         wordWrap: { width: tooltipW - 16 },
       });
       this.troopTooltip.add(passiveDesc);
@@ -2720,13 +3417,13 @@ export class GameScene extends Phaser.Scene {
 
     // Name
     const nameText = this.add.text(tooltipX + tooltipW / 2, tooltipY + spriteAreaH + padding, tower.name, {
-      fontSize: '14px', color: '#ffdd88', fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize: '14px', color: '#ffdd88', fontFamily: PIXEL_FONT, fontStyle: 'bold',
     }).setOrigin(0.5, 0);
     this.towerTooltip.add(nameText);
 
     // Description
     const descText = this.add.text(tooltipX + tooltipW / 2, tooltipY + spriteAreaH + padding + nameAreaH, tower.description, {
-      fontSize: '8px', color: '#999999', fontFamily: 'monospace',
+      fontSize: '8px', color: '#999999', fontFamily: PIXEL_FONT,
     }).setOrigin(0.5, 0);
     this.towerTooltip.add(descText);
 
@@ -2734,11 +3431,11 @@ export class GameScene extends Phaser.Scene {
     let sy = tooltipY + spriteAreaH + padding + nameAreaH + descAreaH + 4;
     for (const [icon, label, value] of statRows) {
       const iconText = this.add.text(tooltipX + 6, sy, icon, {
-        fontSize: '13px', fontFamily: 'monospace',
+        fontSize: '13px', fontFamily: PIXEL_FONT,
       });
       this.towerTooltip.add(iconText);
       const statText = this.add.text(tooltipX + 22, sy + 1, `${label}: ${value}`, {
-        fontSize: '12px', color: '#cccccc', fontFamily: 'monospace',
+        fontSize: '12px', color: '#cccccc', fontFamily: PIXEL_FONT,
       });
       this.towerTooltip.add(statText);
       sy += lineH;
@@ -2915,7 +3612,7 @@ export class GameScene extends Phaser.Scene {
 
       if (!sprite) {
         const finalTex = this.textures.exists(texKey) ? texKey : 'projectile-placeholder';
-        sprite = this.add.sprite(proj.x, proj.y, finalTex).setDepth(15).setScale(0.7);
+        sprite = this.add.sprite(proj.x, proj.y, finalTex).setDepth(15).setScale(0.7).setVisible(false);
         this.troopProjSprites.set(projKey, sprite);
       }
 
@@ -2943,7 +3640,8 @@ export class GameScene extends Phaser.Scene {
       const sprite = this.add.sprite(x, y, texKey)
         .setDepth(20)
         .setScale(0.5)
-        .setAlpha(0.9);
+        .setAlpha(0.9)
+        .setVisible(!this.renderer3d.isFreeCamera());
       this.hitParticles.push({ sprite, life: 0.4 });
     }
 
@@ -3493,7 +4191,7 @@ export class GameScene extends Phaser.Scene {
 
   private drawUltimateChargeBars(): void {
     if (!this.ultChargeGraphics) {
-      this.ultChargeGraphics = this.add.graphics().setDepth(23);
+      this.ultChargeGraphics = this.add.graphics().setDepth(23).setVisible(!this.renderer3d.isFreeCamera());
     }
     this.ultChargeGraphics.clear();
 
@@ -3525,8 +4223,9 @@ export class GameScene extends Phaser.Scene {
 
   // ---- Floating Text System ----
   private spawnFloatingText(x: number, y: number, msg: string, color = '#ffffff', fontSize = '10px'): void {
+    if (this.renderer3d?.isFreeCamera()) return;
     const text = this.add.text(x, y, msg, {
-      fontSize, color, fontFamily: 'monospace', fontStyle: 'bold',
+      fontSize, color, fontFamily: PIXEL_FONT, fontStyle: 'bold',
       stroke: '#000000', strokeThickness: 2,
     }).setOrigin(0.5).setDepth(25);
     this.floatingTexts.push({ text, life: 0.8, vy: -40 });
@@ -3549,7 +4248,7 @@ export class GameScene extends Phaser.Scene {
   private updateWaveKillText(): void {
     if (!this.waveKillText) {
       this.waveKillText = this.add.text(MAP_OFFSET_X + 512, MAP_OFFSET_Y + 4, '', {
-        fontSize: '10px', color: '#cc8888', fontFamily: 'monospace',
+        fontSize: '10px', color: '#cc8888', fontFamily: PIXEL_FONT,
       }).setOrigin(0.5, 0).setDepth(101);
     }
     this.waveKillText.setText(`☠ ${this.waveKills}`);
@@ -3561,9 +4260,11 @@ export class GameScene extends Phaser.Scene {
     const levelData = levelsData[this.currentLevelIndex] as LevelData;
     const name = levelData?.name ?? `Nivel ${this.currentLevelIndex + 1}`;
     const color = GameScene.LEVEL_NAME_COLORS[this.currentLevelIndex] ?? '#ffffff';
-    this.levelNameText = this.add.text(MAP_OFFSET_X + 612, 14, name, {
-      fontSize: '11px', color, fontFamily: 'monospace', fontStyle: 'bold',
-    }).setOrigin(0.5, 0).setDepth(101);
+    this.levelNameText = this.add.text(MAP_OFFSET_X + 8, MAP_OFFSET_Y + 8,
+      `${this.currentLevelIndex + 1}/${levelsData.length}  ${name}`, {
+      fontSize: IS_MOBILE ? '14px' : '12px', color, fontFamily: PIXEL_FONT, fontStyle: 'bold',
+      backgroundColor: '#111122', padding: { x: 9, y: 4 },
+    }).setDepth(101);
   }
 
   // ---- Sell Tower (right-click on placed tower) ----
@@ -3604,7 +4305,7 @@ export class GameScene extends Phaser.Scene {
 
     // VFX Graphics particles
     if (!this.vfxGraphics) {
-      this.vfxGraphics = this.add.graphics().setDepth(22);
+      this.vfxGraphics = this.add.graphics().setDepth(22).setVisible(!this.renderer3d.isFreeCamera());
     }
     this.vfxGraphics.clear();
 

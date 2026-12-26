@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { GAME_WIDTH, GAME_HEIGHT } from '../core/Constants';
 import { eventBus } from '../core/EventBus';
+import { drawBackdrop, drawFrame, retro } from './RetroUI';
 
 interface MenuButton {
   text: string;
@@ -37,39 +38,28 @@ export class MenuPanel {
   }
 
   private buildPanel(): void {
-    // Full opaque overlay
-    const overlay = this.scene.add.graphics();
-    overlay.fillStyle(0x0d0d1a, 1);
-    overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    overlay.setInteractive(
-      new Phaser.Geom.Rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT),
-      Phaser.Geom.Rectangle.Contains
-    );
-    this.container.add(overlay);
+    drawBackdrop(this.scene, this.container);
 
-    // Panel background
-    const panelX = GAME_WIDTH / 2 - 200;
-    const panelY = 60;
+    const center = GAME_WIDTH / 2;
+    const panelY = (GAME_HEIGHT - 390) / 2;
     const panel = this.scene.add.graphics();
-    panel.fillStyle(0x1a1a2e, 0.95);
-    panel.fillRect(panelX, panelY, 400, 400);
-    panel.lineStyle(2, 0x44aa44);
-    panel.strokeRect(panelX, panelY, 400, 400);
+    drawFrame(panel, center - 215, panelY, 430, 390, retro.jade);
     this.container.add(panel);
 
-    // Title
-    const title = this.scene.add.text(GAME_WIDTH / 2, panelY + 20, 'Descanso entre Olas', {
-      fontSize: '20px', color: '#ffffff', fontFamily: 'monospace',
+    const title = this.scene.add.text(center, panelY + 22, 'Puesto de mando', {
+      fontSize: '29px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
     }).setOrigin(0.5, 0);
-    this.container.add(title);
+    const subtitle = this.scene.add.text(center, panelY + 61, 'Prepara la defensa entre rondas', {
+      fontSize: '13px', color: retro.muted, fontFamily: retro.code,
+    }).setOrigin(0.5, 0);
+    this.container.add([title, subtitle]);
 
     // Buttons
     const buttons: MenuButton[] = [
-      { text: 'Entrar al Calabozo', event: 'menu:dungeon', y: panelY + 80, disabledCheck: () => this.isRoundActive() },
-      { text: 'Mejorar Torres', event: 'menu:upgrade_towers', y: panelY + 140, disabledCheck: () => !this.hasTowers() },
-      { text: 'Inventario', event: 'menu:inventory', y: panelY + 200, disabledCheck: () => true },
-      { text: 'Colección', event: 'menu:collection', y: panelY + 260 },
-      { text: 'Continuar', event: 'menu:continue', y: panelY + 340 },
+      { text: 'Entrar al calabozo', event: 'menu:dungeon', y: panelY + 100, disabledCheck: () => this.isRoundActive() },
+      { text: 'Mejorar torres', event: 'menu:upgrade_towers', y: panelY + 154, disabledCheck: () => !this.hasTowers() },
+      { text: 'Colección', event: 'menu:collection', y: panelY + 208 },
+      { text: 'Continuar', event: 'menu:continue', y: panelY + 300 },
     ];
 
     for (const btn of buttons) {
@@ -77,28 +67,22 @@ export class MenuPanel {
       this.container.add(btnBg);
 
       const btnText = this.scene.add.text(GAME_WIDTH / 2, btn.y + 20, btn.text, {
-        fontSize: '16px', color: '#cccccc', fontFamily: 'monospace',
+        fontSize: '16px', color: retro.ink, fontFamily: retro.ui, fontStyle: 'bold',
       }).setOrigin(0.5);
       this.container.add(btnText);
 
       const hit = this.scene.add.rectangle(GAME_WIDTH / 2, btn.y + 20, 320, 40)
-        .setInteractive().setAlpha(0.01);
+        .setInteractive({ useHandCursor: true }).setAlpha(0.01);
 
       hit.on('pointerover', () => {
         const disabled = btn.disabledCheck?.() ?? false;
         if (disabled) return;
+        btnBg.clear();
+        drawFrame(btnBg, center - 160, btn.y, 320, 40, retro.jade, retro.hover);
         btnText.setColor('#ffffff');
-        btnText.setStroke('#ffff44', 2);
       });
       hit.on('pointerout', () => {
-        const disabled = btn.disabledCheck?.() ?? false;
-        if (disabled) {
-          btnText.setColor('#555555');
-          btnText.setStroke('', 0);
-        } else {
-          btnText.setColor('#cccccc');
-          btnText.setStroke('', 0);
-        }
+        this.paintButton(btnBg, btnText, btn);
       });
       hit.on('pointerdown', () => {
         const disabled = btn.disabledCheck?.() ?? false;
@@ -119,22 +103,17 @@ export class MenuPanel {
     }
   }
 
-  /** Refresh button states (enabled/disabled) each time the panel opens */
+  private paintButton(bg: Phaser.GameObjects.Graphics, text: Phaser.GameObjects.Text, button: MenuButton): void {
+    const disabled = button.disabledCheck?.() ?? false;
+    const primary = button.event === 'menu:continue';
+    bg.clear();
+    drawFrame(bg, GAME_WIDTH / 2 - 160, button.y, 320, 40,
+      primary ? retro.jade : retro.line, disabled ? retro.panel : retro.button);
+    text.setColor(disabled ? '#9aaba9' : retro.ink);
+  }
+
   private refreshButtons(): void {
-    const panelX = GAME_WIDTH / 2 - 200;
-    for (const el of this.buttonElements) {
-      const disabled = el.btn.disabledCheck?.() ?? false;
-      el.bg.clear();
-      if (disabled) {
-        el.bg.fillStyle(0x222233, 0.6);
-        el.bg.fillRect(panelX + 40, el.btn.y, 320, 40);
-        el.text.setColor('#555555');
-      } else {
-        el.bg.fillStyle(0x333355, 0.9);
-        el.bg.fillRect(panelX + 40, el.btn.y, 320, 40);
-        el.text.setColor('#cccccc');
-      }
-    }
+    for (const { bg, text, btn } of this.buttonElements) this.paintButton(bg, text, btn);
   }
 
   show(): void {
