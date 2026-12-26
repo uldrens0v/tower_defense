@@ -1,11 +1,4 @@
-let audioCtx: AudioContext | null = null;
-
-function getCtx(): AudioContext {
-  if (!audioCtx) {
-    audioCtx = new AudioContext();
-  }
-  return audioCtx;
-}
+import { getGameAudio } from './GameAudio';
 
 function playTone(
   freq: number,
@@ -15,7 +8,7 @@ function playTone(
   type: OscillatorType = 'sine'
 ): void {
   try {
-    const ctx = getCtx();
+    const ctx = getGameAudio();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;

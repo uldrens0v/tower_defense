@@ -1,4 +1,5 @@
 import type { MapTheme } from './GridMap';
+import { getGameAudio, scheduleCue } from './GameAudio';
 
 // Procedural music generator — creates unique ambient battle loops per theme
 // Uses Web Audio API oscillators, filters, and scheduled note patterns
@@ -151,15 +152,6 @@ const THEME_CONFIGS: Record<string, ThemeConfig> = {
   },
 };
 
-let audioCtx: AudioContext | null = null;
-
-function getCtx(): AudioContext {
-  if (!audioCtx) {
-    audioCtx = new AudioContext();
-  }
-  return audioCtx;
-}
-
 // Simple convolution-free reverb using feedback delay
 function createReverb(ctx: AudioContext, decay: number): { input: GainNode; output: GainNode } {
   const input = ctx.createGain();
@@ -192,7 +184,7 @@ function createReverb(ctx: AudioContext, decay: number): { input: GainNode; outp
 
 export class ThemeMusic {
   private activeNodes: { osc?: OscillatorNode; gain?: GainNode }[] = [];
-  private loopTimers: number[] = [];
+  private loopTimers = new Set<() => void>();
   private currentTheme: string | null = null;
   private masterGain: GainNode | null = null;
   private isPlaying = false;
@@ -208,7 +200,7 @@ export class ThemeMusic {
     this.isPlaying = true;
 
     try {
-      const ctx = getCtx();
+      const ctx = getGameAudio();
       if (ctx.state === 'suspended') {
         ctx.resume();
       }
@@ -275,8 +267,7 @@ export class ThemeMusic {
 
       noteIndex++;
       const swing = noteIndex % 2 === 0 ? config.swing * config.tempo : 0;
-      const timer = window.setTimeout(playNote, config.tempo + swing);
-      this.loopTimers.push(timer);
+      this.schedule(playNote, config.tempo + swing);
     };
 
     playNote();
@@ -313,8 +304,7 @@ export class ThemeMusic {
       this.activeNodes.push({ osc, gain });
 
       noteIndex++;
-      const timer = window.setTimeout(playBass, bassTempo);
-      this.loopTimers.push(timer);
+      this.schedule(playBass, bassTempo);
     };
 
     playBass();
@@ -355,8 +345,7 @@ export class ThemeMusic {
       }
 
       chordIndex++;
-      const timer = window.setTimeout(playChord, chordDuration * 1000);
-      this.loopTimers.push(timer);
+      this.schedule(playChord, chordDuration * 1000);
     };
 
     playChord();
@@ -437,11 +426,18 @@ export class ThemeMusic {
 
       beatIndex++;
       const swing = beatIndex % 2 === 1 ? config.swing * beatTempo : 0;
-      const timer = window.setTimeout(playBeat, beatTempo + swing);
-      this.loopTimers.push(timer);
+      this.schedule(playBeat, beatTempo + swing);
     };
 
     playBeat();
+  }
+
+  private schedule(play: () => void, delay: number): void {
+    const cancel = scheduleCue(() => {
+      this.loopTimers.delete(cancel);
+      play();
+    }, delay);
+    this.loopTimers.add(cancel);
   }
 
   stop(): void {
@@ -449,21 +445,18 @@ export class ThemeMusic {
     this.currentTheme = null;
 
     // Clear all timers
-    for (const timer of this.loopTimers) {
-      clearTimeout(timer);
-    }
-    this.loopTimers = [];
+    for (const cancel of this.loopTimers) cancel();
+    this.loopTimers.clear();
 
     // Fade out and disconnect nodes
     try {
-      const ctx = audioCtx;
-      if (ctx && this.masterGain) {
-        this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, ctx.currentTime);
-        this.masterGain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.3);
-        setTimeout(() => {
-          this.masterGain?.disconnect();
-          this.masterGain = null;
-        }, 400);
+      const output = this.masterGain;
+      if (output) {
+        this.masterGain = null;
+        const now = output.context.currentTime;
+        output.gain.setValueAtTime(output.gain.value, now);
+        output.gain.linearRampToValueAtTime(0, now + 0.3);
+        setTimeout(() => output.disconnect(), 400);
       }
     } catch {
       // ignore

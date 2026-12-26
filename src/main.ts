@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { gameConfig } from './core/GameConfig';
+import { pauseGameAudio } from './core/GameAudio';
 
 // ── Prevent all default mobile behaviors ──
 document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
@@ -79,10 +80,12 @@ if (window.parent !== window) {
       suspended = true;
       wasMuted = game.sound.mute;
       game.sound.mute = true;
+      pauseGameAudio(true);
       game.pause();
     } else if (event.data.visible === true && suspended) {
       suspended = false;
       game.sound.mute = wasMuted;
+      pauseGameAudio(false);
       game.resume();
       refreshScale();
     }
